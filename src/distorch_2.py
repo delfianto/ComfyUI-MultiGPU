@@ -52,7 +52,6 @@ def register_patched_safetensor_modelpatcher():
                 free_memory,
                 get_free_memory,
                 is_device_cpu,
-                lowvram_available,
                 minimum_inference_memory,
                 vram_state,
             )
@@ -199,8 +198,7 @@ def register_patched_safetensor_modelpatcher():
                     vram_set_state = vram_state
                 lowvram_model_memory = 0
                 if (
-                    lowvram_available
-                    and vram_set_state in (VRAMState.LOW_VRAM, VRAMState.NORMAL_VRAM)
+                    vram_set_state in (VRAMState.LOW_VRAM, VRAMState.NORMAL_VRAM)
                     and not force_full_load
                 ):
                     loaded_memory = loaded_model.model_loaded_memory()

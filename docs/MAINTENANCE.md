@@ -64,11 +64,28 @@ unused-parameter, and deprecated-API warnings enabled. Host and optional-provide
 imports may be absent; [typings/nodes.pyi](../typings/nodes.pyi) supplies the core
 registry contract. Dynamic logger methods use an explicit `Any` boundary.
 
-As of the stable API audit below, all **54 regression tests** pass in the
-production container. Ruff, formatting and basedpyright pass. CI also imports
-the fork against the latest stable core, checks loader schemas and patched
-signatures, and runs an annotated CPU model through the real loading API.
+## ComfyUI 0.50 compatibility
 
+DisTorch uses the core VRAM state and full-load override to select the weight
+budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
+The regression suite covers all four scheduling branches and forced full loads.
+All 55 unit tests and the CPU audit passed against the installed 0.50.0 build.
+The quality workflow checks the latest stable release weekly and on push,
+pull request or manual dispatch.
+
+Run these checks from the fork with the ComfyUI environment. The optional
+second command needs two idle CUDA devices.
+
+```sh
+python ci/check_core_api.py /path/to/ComfyUI
+python ci/check_core_api.py /path/to/ComfyUI --dual-gpu
+```
+
+The dual GPU audit first compares 4 MiB integer transfers against independently
+generated CUDA tensors, using both pinned and pageable host memory. If that
+fails, isolate the system transfer issue before evaluating placement. The audit
+then distributes a small synthetic model across both GPUs and compares its
+forward pass with a CPU reference. This check does not load production weights.
 
 ## Upstream triage
 
@@ -521,7 +538,7 @@ Private validation scripts, provider revisions and results are under
 `user/default/workflow-backups/provider-validation/`. The Florence2 base
 checkpoint remains in `models/LLM/Florence-2-base/` for reuse.
 
-## Latest stable API audit (2026-10-10)
+## ComfyUI 0.39 API audit (2026-10-10)
 
 Target: [ComfyUI v0.39.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.39.0),
 commit `b0b7435`. Older core releases are outside scope. Deployment now resolves

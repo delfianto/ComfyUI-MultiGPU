@@ -13,6 +13,15 @@ import torch
 
 class CoreLoadingContractTests(unittest.TestCase):
     def test_dependency_order_deduplication_pin_budget_and_protected_models(self):
+        self._check_loading(vram_state=2, force_full_load=True, expected_budget=0)
+
+    def test_vram_budget_without_legacy_availability_flag(self):
+        # ComfyUI 0.50 uses VRAMState directly. Free memory is 1000 with 10 reserved.
+        for state, budget in [(0, 0), (1, 990), (2, 990), (3, 0.1)]:
+            with self.subTest(state=state):
+                self._check_loading(vram_state=state, force_full_load=False, expected_budget=budget)
+
+    def _check_loading(self, *, vram_state, force_full_load, expected_budget):
         source = Path(__file__).resolve().parents[1] / "src/distorch_2.py"
         tree = ast.parse(source.read_text())
         function = next(
@@ -45,7 +54,8 @@ class CoreLoadingContractTests(unittest.TestCase):
                 device=model.load_device,
                 model_memory_required=lambda device: 13,
                 model_memory=lambda: 13,
-                model_load=lambda *a, **kw: order.append(model.name),
+                model_loaded_memory=lambda: 0,
+                model_load=Mock(side_effect=lambda *a, **kw: order.append(model.name)),
             )
 
         mm = SimpleNamespace(
@@ -57,9 +67,8 @@ class CoreLoadingContractTests(unittest.TestCase):
             free_memory=Mock(),
             get_free_memory=lambda device: 1000,
             is_device_cpu=lambda device: device.type == "cpu",
-            lowvram_available=True,
             minimum_inference_memory=lambda: 10,
-            vram_state=2,
+            vram_state=vram_state,
             LoadedModel=loaded,
         )
         namespace = {
@@ -74,10 +83,14 @@ class CoreLoadingContractTests(unittest.TestCase):
         first = Model("first", [attached])
         second = Model("second")
         with patch.dict(sys.modules, {"comfy.model_management": mm}):
-            namespace["patched_load_models_gpu"]([first, second, first], force_full_load=True)
+            namespace["patched_load_models_gpu"](
+                [first, second, first], force_full_load=force_full_load
+            )
         self.assertEqual(order, ["second", "attached", "first"])
         self.assertEqual(len(mm.current_loaded_models), 3)
         self.assertEqual(mm.free_memory.call_args.kwargs["pins_required"], 39)
         self.assertEqual(len(mm.free_memory.call_args.kwargs["keep_loaded"]), 3)
+        for entry in mm.current_loaded_models:
+            entry.model_load.assert_called_once_with(expected_budget, force_patch_weights=False)
         for model in (first, second, attached):
             model.model_patches_to.assert_not_called()
