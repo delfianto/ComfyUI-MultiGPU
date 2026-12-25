@@ -73,18 +73,19 @@ All 55 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The quality workflow checks the latest stable release weekly and on push,
 pull request or manual dispatch.
 
-Run these checks from the fork with the ComfyUI environment. The optional
-second command needs two idle CUDA devices.
+Run these checks from the fork with the ComfyUI environment. Use the
+CPU donor option for one GPU and the dual GPU option for two idle cards.
 
 ```sh
 python ci/check_core_api.py /path/to/ComfyUI
+python ci/check_core_api.py /path/to/ComfyUI --cpu-donor
 python ci/check_core_api.py /path/to/ComfyUI --dual-gpu
 ```
 
-The dual GPU audit first compares 4 MiB integer transfers against independently
+Each CUDA audit first compares 4 MiB integer transfers against independently
 generated CUDA tensors, using both pinned and pageable host memory. If that
 fails, isolate the system transfer issue before evaluating placement. The audit
-then distributes a small synthetic model across both GPUs and compares its
+then distributes a small synthetic model across the compute GPU and donor and compares its
 forward pass with a CPU reference. This check does not load production weights.
 
 ## Upstream triage

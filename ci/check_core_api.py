@@ -8,14 +8,14 @@ import tempfile
 from pathlib import Path
 
 
-def check_transfers():
+def check_transfers(cards: int):
     """Check exact copies independently of ComfyUI and the fork."""
     import torch
 
-    if torch.cuda.device_count() < 2:
-        raise RuntimeError("Dual GPU audit requires two CUDA devices")
+    if torch.cuda.device_count() < cards:
+        raise RuntimeError(f"Audit requires {cards} visible CUDA device(s)")
     count = 1024 * 1024
-    for index in (0, 1):
+    for index in range(cards):
         device = torch.device("cuda", index)
         with torch.cuda.device(device):
             reference = torch.arange(count, dtype=torch.int32, device=device)
@@ -35,16 +35,19 @@ def check_transfers():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("comfyui", type=Path)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cpu-donor", action="store_true", help="Test CUDA 0 with CPU donor storage")
+    mode.add_argument(
         "--dual-gpu", action="store_true", help="Test donor placement on CUDA 0 and 1"
     )
     args = parser.parse_args()
-    if args.dual_gpu:
-        check_transfers()
+    donor = "cuda:1" if args.dual_gpu else "cpu" if args.cpu_donor else None
+    if donor:
+        check_transfers(2 if args.dual_gpu else 1)
     core = args.comfyui.resolve()
     sys.path.insert(0, str(core))
     # Keep CI CPU-only unless explicitly exercising a two-card installation.
-    sys.argv = [str(core / "main.py")] + ([] if args.dual_gpu else ["--cpu"])
+    sys.argv = [str(core / "main.py")] + ([] if donor else ["--cpu"])
     import comfy.options
 
     comfy.options.enable_args_parsing()
@@ -60,7 +63,7 @@ def main():
 
     import nodes
 
-    if not args.dual_gpu:
+    if not donor:
         assert mm.cpu_state == mm.CPUState.CPU, "Stable API audit must use CPU mode"
     required = {
         "CheckpointLoaderAdvancedMultiGPU",
@@ -134,7 +137,7 @@ def main():
     mm.load_models_gpu([patcher], force_full_load=True)
     assert model.weight.device.type == "cpu"
     mm.unload_all_models()
-    if args.dual_gpu:
+    if donor:
         import comfy.ops
 
         with torch.inference_mode():
@@ -149,16 +152,16 @@ def main():
             setattr(
                 network,
                 "_distorch_v2_meta",
-                {"full_allocation": "cuda:0,9mb;cuda:1,*#cuda:0", "eject_models": False},
+                {"full_allocation": f"cuda:0,9mb;{donor},*#cuda:0", "eject_models": False},
             )
             compute = torch.device("cuda:0")
             distributed = mp.ModelPatcher(network, compute, torch.device("cpu"))
             mm.load_models_gpu([distributed])
             devices = [str(layer.weight.device) for layer in layers]
-            assert set(devices) == {"cuda:0", "cuda:1"}, devices
+            assert set(devices) == {"cuda:0", donor}, devices
             torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
             mm.unload_all_models()
-            print(f"Dual GPU forward pass matched CPU reference: {devices}")
+            print(f"Distributed forward pass matched CPU reference: {devices}")
     print(f"Stable API import passed: {len(required)} loader schemas and patched core signatures")
 
 
