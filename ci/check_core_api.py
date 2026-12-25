@@ -47,7 +47,15 @@ def main():
     parser.add_argument(
         "--h3-unet", type=Path, help="MiniMax H3 packed diffusion model for a layer check"
     )
+    parser.add_argument(
+        "--h3-loras",
+        type=Path,
+        nargs=2,
+        help="Two overlapping H3 LoRAs for automatic CPU offload and restoration",
+    )
     args = parser.parse_args()
+    if args.h3_loras and not args.h3_unet:
+        parser.error("--h3-loras requires --h3-unet")
     if args.aimdo and not args.cpu_donor:
         parser.error("--aimdo requires --cpu-donor")
     if (args.h3_audio or args.h3_unet) and not args.aimdo:
@@ -103,29 +111,7 @@ def main():
         "CLIPLoaderDisTorch2MultiGPU",
         "CheckpointLoaderSimpleDisTorch2MultiGPU",
     }
-    with tempfile.TemporaryDirectory(prefix="mgpu-api-") as directory:
-        Path(directory, "ComfyUI-MultiGPU").symlink_to(Path(__file__).resolve().parents[1])
-        folder_paths.add_model_folder_path("custom_nodes", directory)
-
-        async def initialize():
-            server.PromptServer(asyncio.get_running_loop(), NoAssets(core_args))
-            await nodes.init_extra_nodes(init_api_nodes=False)
-
-        asyncio.run(initialize())
-    missing = required - nodes.NODE_CLASS_MAPPINGS.keys()
-    if missing:
-        raise AssertionError(f"Missing MultiGPU loaders: {sorted(missing)}")
-    for name in required:
-        node = nodes.NODE_CLASS_MAPPINGS[name]
-        schema = node.INPUT_TYPES()
-        assert schema["required"], name
-        assert callable(getattr(node, node.FUNCTION)), name
-    implementation = next(
-        module
-        for name, module in tuple(sys.modules.items())
-        if name.endswith("ComfyUI-MultiGPU.src")
-    )
-    implementation.register_patched_safetensor_modelpatcher()
+    # Check native signatures before loading the fork so a wrapper cannot mask drift.
     assert set(inspect.signature(mm.load_models_gpu).parameters) == {
         "models",
         "memory_required",
@@ -151,6 +137,32 @@ def main():
     assert "device" in inspect.signature(BASE.set_inference_dtype).parameters
     assert hasattr(BASE, "quant_config")
     assert "device" in inspect.signature(comfy.sd.VAE).parameters
+    assert "modules" in inspect.signature(mp.ModelPatcherDynamic._load_list).parameters
+    assert "memory_to_free" in inspect.signature(mp.ModelPatcher.partially_unload).parameters
+    assert "key" in inspect.signature(mp.ModelPatcher.pin_weight_to_device).parameters
+    with tempfile.TemporaryDirectory(prefix="mgpu-api-") as directory:
+        Path(directory, "ComfyUI-MultiGPU").symlink_to(Path(__file__).resolve().parents[1])
+        folder_paths.add_model_folder_path("custom_nodes", directory)
+
+        async def initialize():
+            server.PromptServer(asyncio.get_running_loop(), NoAssets(core_args))
+            await nodes.init_extra_nodes(init_api_nodes=False)
+
+        asyncio.run(initialize())
+    missing = required - nodes.NODE_CLASS_MAPPINGS.keys()
+    if missing:
+        raise AssertionError(f"Missing MultiGPU loaders: {sorted(missing)}")
+    for name in required:
+        node = nodes.NODE_CLASS_MAPPINGS[name]
+        schema = node.INPUT_TYPES()
+        assert schema["required"], name
+        assert callable(getattr(node, node.FUNCTION)), name
+    implementation = next(
+        module
+        for name, module in tuple(sys.modules.items())
+        if name.endswith("ComfyUI-MultiGPU.src")
+    )
+    implementation.register_patched_safetensor_modelpatcher()
     # This must still delegate to core, despite registering DisTorch's patches.
     mm.load_models_gpu([])
     # Execute the annotated branch with real core patchers and tiny CPU weights.
@@ -163,6 +175,7 @@ def main():
     assert patcher.loaded_size() == sum(p.numel() * p.element_size() for p in model.parameters())
     assert patcher.partially_load(torch.device("cpu")) == 0
     mm.unload_all_models()
+    check_lora_switches(mp, mm)
     if donor:
         import comfy.ops
 
@@ -192,7 +205,14 @@ def main():
             )
             assert distributed.loaded_size() == compute_bytes
             assert distributed.partially_load(compute) == 0
-            assert distributed.partially_unload(torch.device("cpu"), 1) == 0
+            freed = distributed.partially_unload(torch.device("cpu"), 1)
+            if donor == "cpu":
+                assert 0 < freed < compute_bytes
+                assert distributed.loaded_size() == compute_bytes - freed
+                torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
+                assert distributed.partially_load(compute) == freed
+            else:
+                assert freed == 0
             assert distributed.loaded_size() == compute_bytes
             torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
             mm.unload_all_models()
@@ -210,8 +230,44 @@ def main():
                 check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
             if args.h3_unet:
                 check_quantized(args.h3_unet, nodes, folder_paths, mm)
+                if args.h3_loras:
+                    check_auto_loras(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
         assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
     print(f"Stable API import passed: {len(required)} loader schemas and patched core signatures")
+
+
+def check_lora_switches(mp, mm):
+    """Exercise core clone, adapter application and restoration on CPU in CI."""
+    import torch
+    from comfy.weight_adapter.lora import LoRAAdapter
+
+    cpu = torch.device("cpu")
+    with torch.inference_mode():
+        layer = torch.nn.Linear(2, 2, bias=False)
+        net = torch.nn.Sequential(layer)
+        layer.weight.copy_(torch.eye(2))
+        setattr(net, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
+        base = mp.ModelPatcher(net, cpu, cpu)
+        a = base.clone()
+        up = torch.tensor([[1.0], [0.0]])
+        down = torch.tensor([[0.0, 1.0]])
+        patch = LoRAAdapter(set(), (up, down, 1.0, None, None, None))
+        assert a.add_patches({"0.weight": patch})
+        both = a.clone()
+        other = LoRAAdapter(set(), (down.T, up.T, 1.0, None, None, None))
+        assert both.add_patches({"0.weight": other})
+        try:
+            for model, expected in (
+                (base, [1.0, 2.0]),
+                (a, [3.0, 2.0]),
+                (both, [3.0, 3.0]),
+                (base, [1.0, 2.0]),
+            ):
+                mm.load_models_gpu([model], force_full_load=True)
+                torch.testing.assert_close(net(torch.tensor([1.0, 2.0])), torch.tensor(expected))
+        finally:
+            mm.unload_all_models()
+        print("DisTorch stacked LoRA and base restoration passed")
 
 
 def register_weight(path, category, folder_paths):
@@ -289,8 +345,70 @@ def check_quantized(path, nodes, folder_paths, mm):
                     reference[source] = result.cpu()
             assert model.loaded_size() > 0
             print(f"H3 quantized layers passed, compute bytes {model.loaded_size()}")
+            before = model.loaded_size()
             mm.free_memory(mm.get_free_memory(device) + 64 * 1024**2, device)
+            assert 0 < model.loaded_size() < before
+            print(f"Partial eviction released {before - model.loaded_size()} compute bytes")
+            mm.free_memory(mm.get_free_memory(device) + before, device)
             assert model.loaded_size() == 0
+    finally:
+        mm.unload_all_models()
+
+
+def check_auto_loras(path, adapters, nodes, folder_paths, mm):
+    """Compare the same packed layers across clone switches with a 4 GiB request."""
+    import comfy.sd
+    import comfy.utils
+    import torch
+    from comfy_kitchen.tensor import QuantizedTensor
+
+    name = register_weight(path, "diffusion_models", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["UNETLoaderDisTorch2MultiGPU"]()
+    (base,) = loader.override(
+        unet_name=name,
+        weight_dtype="default",
+        compute_device="cuda:0",
+        donor_device="cpu",
+        expert_mode_allocations="auto",
+    )
+    assert not getattr(base.model, "_distorch_v2_meta", None)
+
+    def add(model, adapter):
+        data = comfy.utils.load_torch_file(str(adapter.resolve(strict=True)), safe_load=True)
+        return comfy.sd.load_lora_for_models(model, None, data, 0.65, 0)[0]
+
+    first = add(base, adapters[0])
+    stacked = add(first, adapters[1])
+    common = [
+        n
+        for n, m in base.model.named_modules()
+        if isinstance(getattr(m, "weight", None), QuantizedTensor)
+        and m.weight.ndim == 2
+        and n + ".weight" in first.patches
+        and len(stacked.patches.get(n + ".weight", ())) > len(first.patches[n + ".weight"])
+    ]
+    if not common:
+        raise AssertionError("LoRAs must share a packed linear layer")
+
+    def run(model):
+        mm.load_models_gpu([model], memory_required=4 * 1024**3)
+        values = []
+        for key in (common[0], common[-1]):
+            layer = model.model.get_submodule(key)
+            data = torch.ones(1, layer.weight.shape[1], device="cuda:0", dtype=torch.bfloat16)
+            values.append(layer(data).flatten().cpu())
+        output = torch.cat(values)
+        assert torch.isfinite(output).all()
+        return output
+
+    try:
+        original = run(base)
+        single = run(first)
+        double = run(stacked)
+        assert not torch.equal(original, single)
+        assert not torch.equal(single, double)
+        torch.testing.assert_close(run(base), original)
+        print("H3 automatic offload, LoRA stack and base restoration passed")
     finally:
         mm.unload_all_models()
 

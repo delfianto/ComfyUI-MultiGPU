@@ -70,13 +70,19 @@ registry contract. Dynamic logger methods use an explicit `Any` boundary.
 DisTorch uses the core VRAM state and full-load override to select the weight
 budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
 The regression suite covers all four scheduling branches and forced full loads.
-All 60 unit tests and the CPU audit passed against the installed 0.50.0 build.
-The quality workflow checks the latest stable release weekly and on push,
-pull request or manual dispatch.
+All 63 unit tests and the CPU audit passed against the installed 0.50.0 build.
+The quality workflow checks both the latest stable release and the upstream
+default branch weekly and on push, pull request or manual dispatch. It
+inspects native API signatures before registering the fork and checks stacked
+LoRA application and base restoration in a small CPU model.
 
 DisTorch2 reports only the weights resident on the compute device to the core
-scheduler. When memory pressure requires eviction, core unloads the entire
-fixed split to avoid counting existing donor weights as freed GPU memory.
+scheduler. With fixed CPU splits, small eviction requests move independent
+cast-capable layers to RAM. The scheduler receives the measured drop in
+compute residency. Reload restores the planned placement. Tied parameters,
+active hooks, adapter layers and CLIP heads are protected. Core can still
+detach the model when partial eviction is insufficient or a second GPU is
+involved. In two FL2VA checks a 64 MiB request released 76.68 MiB each time.
 With Krea2 Refiner on the RTX 4080, the scheduler reported 8796.54 MiB both
 before eviction and after reload. The CPU held another 4070.30 MiB.
 
@@ -92,6 +98,16 @@ move directly to the assigned device, including packed weights and scales.
 CLIP head separation preserves all five fields of each core loading record.
 CLIP-L produced finite 77 by 768 embeddings in dynamic mode and with a
 0.1 GiB CPU donor.
+
+The opt-in `auto` setting uses native low-VRAM scheduling with a CPU donor.
+The automatic patcher skips CUDA host registration for AIMDO file slices,
+including packed tensor data. Ordinary host allocations retain core pinning.
+On the RTX 4080 a 4 GiB inference request left about 5 GiB free with the
+19.53 GiB FL2VA model loaded. The test compared two packed layers before,
+during and after stacking two LoRAs. Removing the adapters restored both
+base outputs. The same checks passed with a fixed 12 GiB CPU allocation.
+Automatic and fixed modes can produce different patched values because
+CPU-offloaded weights can receive adapters at execution time in native mode.
 
 Run these checks from the fork with the ComfyUI environment. Use the
 CPU donor option for one GPU and the dual GPU option for two idle cards.
@@ -116,6 +132,10 @@ python ci/check_core_api.py /path/to/ComfyUI --cpu-donor --aimdo \
   --h3-audio /path/to/minimax-h3-audio-vae-fp32.safetensors \
   --h3-unet /path/to/minimax-h3-fl2va-pruned-int8-convrot.safetensors
 ```
+
+Add `--h3-loras /path/to/first.safetensors /path/to/second.safetensors`
+to test automatic loading, stacking and removal. Choose two adapters that
+modify at least one common packed linear layer. The probe uses strength 0.65.
 
 With AIMDO 0.6.2, the audio VAE encoded and decoded 48,000 silent stereo
 samples in dynamic mode and with a 0.25 GiB CPU donor. The local audio

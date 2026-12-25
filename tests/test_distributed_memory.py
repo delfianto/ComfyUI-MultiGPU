@@ -21,18 +21,54 @@ class DistributedMemoryTests(unittest.TestCase):
     def model(self, parameters, buffers=()):
         return SimpleNamespace(parameters=lambda: iter(parameters), buffers=lambda: iter(buffers))
 
-    def test_fixed_split_defers_partial_eviction_to_core_detach(self):
+    def test_missing_plan_defers_partial_eviction_to_core_detach(self):
         core = Mock(return_value=123)
         unload = self.module.preserve_fixed_placement(core)
         patcher = SimpleNamespace(model=SimpleNamespace())
         for meta in (None, {}, {"full_allocation": ""}):
             patcher.model._distorch_v2_meta = meta
             self.assertEqual(unload(patcher, "cpu", memory_to_free=100), 123)
-            core.assert_called_once_with(patcher, "cpu", memory_to_free=100)
+            core.assert_called_once_with(
+                patcher, "cpu", memory_to_free=100, force_patch_weights=False
+            )
             core.reset_mock()
         patcher.model._distorch_v2_meta = {"full_allocation": "#cuda:0;4;cpu"}
         self.assertEqual(unload(patcher, "cpu", 100), 0)
         core.assert_not_called()
+
+    def test_partial_offload_skips_existing_donors_ties_and_adapters(self):
+        device = torch.device("cuda:0")
+        model = torch.nn.Sequential(*(torch.nn.Linear(2, 2) for _ in range(5)))
+        layers = list(model.children())
+        moves = [Mock() for _ in layers]
+        layers[3].weight = layers[4].weight
+        blocks = []
+        for index, layer in enumerate(layers):
+            setattr(layer, "comfy_cast_weights", False)
+            setattr(layer, "comfy_patched_weights", True)
+            layer.to = moves[index]
+            blocks.append((str(index), layer, "Linear", 24))
+        plan = {"device_assignments": {"cuda:0": blocks}}
+        patcher = SimpleNamespace(
+            model=model,
+            load_device=device,
+            patches={"2.weight": []},
+            weight_wrapper_patches={},
+            _distorch_cached_assignments=plan,
+        )
+        # One layer is already on the CPU. Shared storage makes the real delta
+        # smaller than the nominal bytes of the one eligible layer.
+        sizes = iter((100, 80))
+        setattr(
+            self.module,
+            "resident_storage_bytes",
+            lambda m: {device: next(sizes) if m is model else (0 if m is layers[1] else 24)},
+        )
+        self.assertEqual(self.module.offload_compute_layers(patcher, "cpu", 16), 20)
+        self.assertEqual(getattr(model, "model_loaded_weight_memory"), 80)
+        moves[0].assert_called_once_with("cpu")
+        for move in moves[1:]:
+            move.assert_not_called()
 
     def test_real_tied_parameters_and_buffer_views_count_one_storage(self):
         model = torch.nn.Module()

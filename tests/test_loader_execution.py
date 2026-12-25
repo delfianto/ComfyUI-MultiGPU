@@ -270,6 +270,25 @@ class LoaderExecutionTests(unittest.TestCase):
         ):
             asyncio.run(exercise())
 
+    def test_auto_uses_native_budget_without_installing_hooks(self):
+        def load(_self):
+            self.assertIs(self.patcher.CoreModelPatcher, self.legacy)
+            return (
+                SimpleNamespace(
+                    model=SimpleNamespace(), offload_device="cpu", is_dynamic=lambda: False
+                ),
+            )
+
+        node = self.node("override_class_with_distorch_safetensor_v2", load)
+        (model,) = node.override(compute_device="cuda:0", expert_mode_allocations=" AUTO ")
+        self.assertFalse(hasattr(model.model, "_distorch_v2_meta"))
+        with self.assertRaisesRegex(ValueError, "CPU donor"):
+            node.override(
+                compute_device="cuda:0", expert_mode_allocations="auto", donor_device="cuda:1"
+            )
+        self.registration.assert_not_called()
+        self.assert_restored()
+
     def test_native_disable_dynamic_does_not_replace_core_alias(self):
         calls = []
 

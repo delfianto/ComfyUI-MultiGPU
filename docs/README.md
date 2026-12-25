@@ -31,7 +31,20 @@ archived; this personal fork is maintained for my own setup. Read the
 
 What is DisTorch? Standing for "distributed torch", the DisTorch nodes in this custom_node provide a way of moving the static parts of your main image generation model known as the `UNet` off your main compute card to somewhere slower, but one that is not taking up space that could be better used for longer videos or more concurrent images. By selecting one or more donor devices - main CPU DRAM or another cuda/xps device's VRAM - you can select how much of the model is loaded on that device instead of your main `compute` card. Just set how much VRAM you want to free up, and DisTorch handles the rest.
 
-- **Two Modes**:
+### Automatic CPU offload
+
+For `UNETLoaderDisTorch2MultiGPU`, select the compute GPU, set
+`donor_device` to `cpu` and enter `auto` in `expert_mode_allocations`.
+ComfyUI uses its low-VRAM loader to fit weights around the inference budget.
+This mode overrides the virtual VRAM slider and ejection toggle. The placement
+can change between loads. Use a fixed split for predictable placement.
+Automatic mode requires a loader with CPU offload enabled.
+
+Leave the expert field empty and set virtual VRAM to zero to keep the default
+ComfyUI patcher, including DynamicVRAM when available.
+
+### Manual placement
+
   - **Normal Mode**: The standard `virtual_vram_gb` slider continues to let you select one donor device (like your system's RAM) to offload to. The more virtual VRAM you add, the more of the model is pushed to the donor device. Simple and effective.
   - **Expert Mode**: For connoisseurs of performance, with two Expert Modes `byte` and `ratio` that allow you to specify exactly how the *model itself* is split across all your available devices as well as the legacy `fraction` method for *your devices* to have exact allocations. These modes are all accomplished via a single, flexible text string:
     - **Bytes (Recommended)**: The most direct way to slice up your model. Inspired by Huggingface's `device_map`, you can specify the exact number of gigabytes or megabytes for each device. The wildcard `*` assigns the remainder of the model to a device, making it easy to offload. (The CPU acts as the default wildcard if none are specified.)

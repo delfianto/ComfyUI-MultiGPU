@@ -313,6 +313,9 @@ def register_patched_safetensor_modelpatcher():
             loading.sort(reverse=True)
             for item in loading:
                 module_size, module_name, module_object, _params = unpack_load_item(item)
+                if hasattr(module_object, "_distorch_previous_cast"):
+                    module_object.comfy_cast_weights = module_object._distorch_previous_cast
+                    del module_object._distorch_previous_cast
                 if (
                     not unpatch_weights
                     and hasattr(module_object, "comfy_patched_weights")

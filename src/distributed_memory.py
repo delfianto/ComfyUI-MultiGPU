@@ -49,16 +49,79 @@ def allocation_memory_required(plan):
     return dict(required)
 
 
+def offload_compute_layers(patcher, device_to, memory_to_free):
+    """Move independent compute layers to CPU, retaining the plan for the next load."""
+    plan = getattr(patcher, "_distorch_cached_assignments", None)
+    if not plan or memory_to_free <= 0 or torch.device(device_to).type != "cpu":
+        return 0
+    compute = torch.device(patcher.load_device)
+    if compute.type != "cuda":
+        return 0
+
+    model = patcher.model
+    assignments = plan["device_assignments"]
+    if any(blocks and dev not in ("cpu", str(compute)) for dev, blocks in assignments.items()):
+        return 0
+    blocks = assignments.get(str(compute), ())
+    before = resident_storage_bytes(model).get(compute, 0)
+    if memory_to_free >= before:
+        return 0
+    # Avoid breaking tied parameters or moving hooks, CLIP heads or LoRA backups.
+    shared = set()
+    seen = set()
+    for _, parameter in model.named_parameters(remove_duplicate=False):
+        if id(parameter) in seen:
+            shared.add(id(parameter))
+        seen.add(id(parameter))
+    moved = 0
+    for name, layer, _, _ in reversed(blocks):
+        if moved >= memory_to_free:
+            break
+        if (
+            not getattr(layer, "comfy_patched_weights", False)
+            or not hasattr(layer, "comfy_cast_weights")
+            or "bias" not in layer._parameters
+            or (
+                getattr(patcher, "is_clip", False)
+                and any(key in name.lower() for key in ("embed", "wte", "wpe"))
+            )
+            or next(layer.children(), None) is not None
+            or any(id(p) in shared for p in layer.parameters())
+            or any(
+                f"{name}.{key}" in patcher.patches
+                or f"{name}.{key}" in patcher.weight_wrapper_patches
+                for key in layer._parameters
+            )
+        ):
+            continue
+        size = resident_storage_bytes(layer).get(compute, 0)
+        if not size:
+            continue
+        layer.to(device_to)
+        layer._distorch_previous_cast = layer.comfy_cast_weights
+        layer.comfy_cast_weights = True
+        moved += size
+
+    # Packed scales, tied storage and earlier partial evictions can make a
+    # plan's nominal block sizes differ from actual GPU residency.
+    after = resident_storage_bytes(model).get(compute, 0)
+    model.model_loaded_weight_memory = after
+    return max(0, before - after)
+
+
 def preserve_fixed_placement(core_partial_unload):
-    """Decline partial eviction of a fixed split so LoadedModel falls back to detach."""
+    """Return measured progress so core can detach if it still needs memory."""
 
     @wraps(core_partial_unload)
-    def partially_unload(self, *args, **kwargs):
+    def partially_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
         metadata = getattr(self.model, "_distorch_v2_meta", None)
         if metadata and metadata.get("full_allocation"):
-            # Core can't distinguish pre-existing donor weights from freed compute bytes.
-            return 0
-        return core_partial_unload(self, *args, **kwargs)
+            if force_patch_weights or getattr(self, "current_hooks", None) is not None:
+                return 0
+            return offload_compute_layers(self, device_to, memory_to_free)
+        return core_partial_unload(
+            self, device_to, memory_to_free=memory_to_free, force_patch_weights=force_patch_weights
+        )
 
     return partially_unload
 

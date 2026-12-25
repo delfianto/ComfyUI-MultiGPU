@@ -55,7 +55,11 @@ def _create_distorch_safetensor_v2_override(
             inputs["optional"]["donor_device"] = (devices, {"default": "cpu"})
             inputs["optional"]["expert_mode_allocations"] = (
                 "STRING",
-                {"multiline": False, "default": ""},
+                {
+                    "multiline": False,
+                    "default": "",
+                    "tooltip": "Use auto for native CPU offload based on free VRAM. Overrides virtual VRAM and ejection.",
+                },
             )
             inputs["optional"]["eject_models"] = ("BOOLEAN", {"default": eject_models_default})
             return inputs
@@ -128,27 +132,29 @@ def _create_distorch_safetensor_v2_override(
                 if apply_device_kwarg_workaround:
                     clean_kwargs["device"] = "default"
 
-                vram_string = ""
-                if virtual_vram_gb > 0:
-                    vram_string = f"{device_value};{virtual_vram_gb};{donor_device}"
-                elif expert_mode_allocations:
-                    vram_string = device_value
-
-                full_allocation = (
-                    f"{expert_mode_allocations}#{vram_string}"
-                    if expert_mode_allocations or vram_string
-                    else ""
-                )
+                automatic = (expert_mode_allocations or "").strip().lower() == "auto"
+                if automatic and donor_device != "cpu":
+                    raise ValueError("Automatic offload requires a CPU donor")
+                full_allocation = ""
+                if not automatic and (virtual_vram_gb > 0 or expert_mode_allocations):
+                    target = device_value if device_value is not None else original_device
+                    vram_string = str(target)
+                    if virtual_vram_gb > 0:
+                        vram_string = f"{target};{virtual_vram_gb};{donor_device}"
+                    full_allocation = f"{expert_mode_allocations}#{vram_string}"
                 if full_allocation:
                     register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 import comfy.model_patcher
 
-                if full_allocation and native_switch:
+                # Automatic mode uses the core low-VRAM patcher end to end.
+                # It needs neither a fixed placement nor DisTorch scheduler hooks.
+                legacy = automatic or bool(full_allocation)
+                if legacy and native_switch:
                     clean_kwargs["disable_dynamic"] = True
                 with legacy_patcher_for_distorch(
-                    comfy.model_patcher, bool(full_allocation) and not native_switch
+                    comfy.model_patcher, legacy and not native_switch, automatic=automatic
                 ):
                     out = yield fn, args, clean_kwargs
 
@@ -157,6 +163,19 @@ def _create_distorch_safetensor_v2_override(
                     model_to_check = out[0]
                 elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
                     model_to_check = out[0].patcher
+
+                if automatic:
+                    if (
+                        model_to_check is None
+                        or not callable(getattr(model_to_check, "is_dynamic", None))
+                        or model_to_check.is_dynamic()
+                        or str(getattr(model_to_check, "offload_device", None)) != "cpu"
+                    ):
+                        raise ValueError(
+                            "This loader or VRAM mode cannot provide native CPU offload"
+                        )
+                    logger.info("[MultiGPU] ComfyUI manages the CPU offload budget")
+                    return out
 
                 if model_to_check and full_allocation:
                     inner_model = model_to_check.model
