@@ -6,9 +6,11 @@ from functools import wraps
 
 @contextmanager
 def legacy_patcher_for_distorch(model_patcher, enabled: bool):
+    if not enabled or model_patcher.CoreModelPatcher is model_patcher.ModelPatcher:
+        yield
+        return
     original = model_patcher.CoreModelPatcher
-    if enabled:
-        model_patcher.CoreModelPatcher = model_patcher.ModelPatcher
+    model_patcher.CoreModelPatcher = model_patcher.ModelPatcher
     try:
         yield
     finally:

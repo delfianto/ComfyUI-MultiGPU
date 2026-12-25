@@ -68,6 +68,28 @@ class DynamicLoadingTests(unittest.TestCase):
         self.assertIs(result[0][-2], leaf)
         self.assertEqual(result[0][:3], (False, -4, 4))
 
+    def test_native_calls_forward_module_selection_unchanged(self):
+        self.guard.register_clip_dynamic_load_list_guard()
+        patcher = SimpleNamespace(model=torch.nn.Linear(2, 1))
+        for dynamic in (False, True):
+            selected = set()
+            self.patcher._load_list(patcher, dynamic, "cpu", selected)
+            self.native.assert_called_with(
+                patcher, for_dynamic=dynamic, default_device="cpu", modules=selected
+            )
+
+    def test_deep_filter_skips_unselected_parent_before_dtype_change(self):
+        model, leaf = self.deep_model()
+        model.weight = torch.nn.Parameter(torch.ones(1))
+        setattr(model, "weight_comfy_model_dtype", torch.float64)
+        self.guard.register_clip_dynamic_load_list_guard()
+        patcher = SimpleNamespace(model=model, patches={})
+        self.assertEqual(self.patcher._load_list(patcher, True, "cpu", set()), [])
+        rows = self.patcher._load_list(patcher, True, "cpu", {leaf})
+        self.assertEqual([row[-2] for row in rows], [leaf])
+        self.assertEqual(model.weight.dtype, torch.float32)
+        self.native.assert_not_called()
+
     def test_parent_without_direct_parameters_is_not_a_loading_leaf(self):
         model: Any = torch.nn.Module()
         model.comfy_cast_weights = True

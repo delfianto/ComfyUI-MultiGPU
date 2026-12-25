@@ -4,7 +4,8 @@
 
 ## Hardware and runtime
 
-This is the local machine used for the generation tests below:
+The current ComfyUI 0.50 deployment uses an isolated RTX 4080 with CPU donor
+storage. The table describes the earlier dual-GPU generation tests.
 
 | Component | Local setup |
 | --- | --- |
@@ -25,8 +26,8 @@ in the documented tests, on this machine running my
 [ComfyUI Docker image and Compose setup](https://github.com/delfianto/compose/tree/main/ai/comfyui)
 (`ghcr.io/delfianto/comfyui-nvidia-cuda`).**
 
-Diffusion normally runs on the RTX 4080; CLIP and VAE run on the RTX 3060.
-DisTorch2 can also borrow model storage from the 3060. These cards have no usable
+Those tests ran diffusion on the RTX 4080 and CLIP and VAE on the RTX 3060.
+DisTorch2 also borrowed storage from the 3060. These cards have no usable
 CUDA peer-access path in this setup, so transfer overhead matters.
 
 ## Tested model configurations
@@ -69,7 +70,7 @@ registry contract. Dynamic logger methods use an explicit `Any` boundary.
 DisTorch uses the core VRAM state and full-load override to select the weight
 budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
 The regression suite covers all four scheduling branches and forced full loads.
-All 56 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 60 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The quality workflow checks the latest stable release weekly and on push,
 pull request or manual dispatch.
 
@@ -78,6 +79,19 @@ scheduler. When memory pressure requires eviction, core unloads the entire
 fixed split to avoid counting existing donor weights as freed GPU memory.
 With Krea2 Refiner on the RTX 4080, the scheduler reported 8796.54 MiB both
 before eviction and after reload. The CPU held another 4070.30 MiB.
+
+DynamicVRAM now passes the selected modules through both native and
+nonrecursive loading. An empty selection skips all modules. ComfyUI owns
+AIMDO initialization and headroom. Missing or unverified contexts fall back
+to the legacy patcher. Empty allocations skip DisTorch hook installation.
+For explicit splits, loaders exposing `disable_dynamic` use that option.
+Other safetensor loaders still require a scoped patcher override.
+
+Only cast-capable layers are eligible for donor placement. Unpatched blocks
+move directly to the assigned device, including packed weights and scales.
+CLIP head separation preserves all five fields of each core loading record.
+CLIP-L produced finite 77 by 768 embeddings in dynamic mode and with a
+0.1 GiB CPU donor.
 
 Run these checks from the fork with the ComfyUI environment. Use the
 CPU donor option for one GPU and the dual GPU option for two idle cards.
@@ -92,7 +106,25 @@ Each CUDA audit first compares 4 MiB integer transfers against independently
 generated CUDA tensors, using both pinned and pageable host memory. If that
 fails, isolate the system transfer issue before evaluating placement. The audit
 then distributes a small synthetic model across the compute GPU and donor and compares its
-forward pass with a CPU reference. This check does not load production weights.
+forward pass with a CPU reference. The checks above use synthetic weights.
+
+For the optional MiniMax H3 checks, run a separate process with one visible
+CUDA device. Supply paths to existing files. No weights are downloaded.
+
+```sh
+python ci/check_core_api.py /path/to/ComfyUI --cpu-donor --aimdo \
+  --h3-audio /path/to/minimax-h3-audio-vae-fp32.safetensors \
+  --h3-unet /path/to/minimax-h3-fl2va-pruned-int8-convrot.safetensors
+```
+
+With AIMDO 0.6.2, the audio VAE encoded and decoded 48,000 silent stereo
+samples in dynamic mode and with a 0.25 GiB CPU donor. The local audio
+checkpoint has trailing data that the standard safetensors reader rejects.
+The AIMDO reader loaded it unchanged. The FL2VA test checked one packed
+linear layer per device before and after eviction. GPU residency was
+7772.57 MiB and CPU residency was 12223.57 MiB. These checks cover individual
+components. Windows, secondary CUDA devices and full video sampling remain
+outside this single-card test.
 
 ## Upstream triage
 
@@ -111,7 +143,7 @@ Severity is this fork's assessment; upstream does not assign severity labels.
 | High | [#203](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/203) | Async/await errors prevent generation; wrappers assumed synchronous providers. | Preserve synchronous/async execution contracts across all loader wrapper families; await before processing results. Restore device and patcher state between async steps, on errors, and on cancellation. Local executor probes pass; the report supplies no exact graph/provider version to replay. See [validation](#loader-execution-validation-2026-10-10). |
 | High | [#185](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/185) | Switching encoders on GPU 1 reportedly produces garbled output after two or three runs, particularly Flux.2 Klein FP8. | Preserve core loading for ordinary/empty-allocation requests after DisTorch installs its patches; restore CLIP loader device selection on failures. Repeated encoder and two-stage generation tests pass with mixed-FP8 Qwen3-8B: conditioning and output pixels match exactly across runs and loader modes. See [validation](#repeated-clip-validation-2026-10-10). |
 | High | [#209](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/209) | MiniMax H3 mixed INT8/INT4 donor allocation reportedly leaves GPU 1 nearly empty. Combined local runs also exposed donor-memory OOM and a native allocation-recording crash. | Legacy patcher allocation places real packed weights and metadata on the donor. Reserve storage on every assigned GPU; evict unused donor residents; pause recording around cross-GPU quantized metadata allocation. Both installed diffusion variants and the INT4 encoder pass placement/reload tests; consecutive AV sampling and decoding pass. See [validation](#minimax-mixed-quantization-validation-2026-10-10). |
-| High | [#202](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/202)/[#186](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/186); [PR #195](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/195) | aimdo initialization can omit visible GPUs or disturb existing contexts/headroom. | Initialize visible devices together before core startup; preserve primary headroom; do not reinitialize live contexts or mark missing devices initialized. Defer Torch import until core init_device; retain legacy fallback. CPU regressions pass. |
+| High | [#202](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/202)/[#186](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/186); [PR #195](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/195) | aimdo initialization can omit visible GPUs or disturb existing contexts/headroom. | Use contexts initialized by ComfyUI and retain per-device legacy fallback when readiness cannot be verified. |
 | High | [#191](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/191) | DynamicVRAM bypasses DisTorch2 donor placement through the patched legacy loading path. | Use legacy ModelPatcher when loading explicitly distributed models; ordinary loaders keep DynamicVRAM. Restore patcher alias and loader device state on errors. Local FLUX donor placement and regressions pass. |
 | High | [#196](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/196); [PR #198](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/198) | Parameter estimates evaluate parametrized weights or miscount tied/packed storage. | Count unique underlying parameters by physical nbytes. Tests cover weight_norm, tied parameters, and packed storage; buffers and allocator overhead remain outside this estimate. |
 | Medium | [#188](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/188); [PR #200](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/200) | Florence2 wrapper schema/arguments drift from the provider; current loaders also consult the text-encoder device. | Delegate provider schema and arguments; set and restore both device selectors. Both actual Florence2-base loaders generate captions on cuda:1. See [validation](#optional-provider-validation-2026-10-10). |

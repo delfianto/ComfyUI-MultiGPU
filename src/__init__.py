@@ -198,13 +198,6 @@ def check_module_exists(module_path):
 current_device = mm.get_torch_device()
 current_text_encoder_device = mm.text_encoder_device()
 current_unet_offload_device = mm.unet_offload_device()
-_aimdo_initialized_devices = set()
-if (
-    isinstance(current_device, torch.device)
-    and current_device.type == "cuda"
-    and current_device.index is not None
-):
-    _aimdo_initialized_devices.add(current_device.index)
 _aimdo_readiness_cache = {}
 _aimdo_readiness_warning_keys = set()
 _aimdo_legacy_fallback_devices = set()
@@ -428,7 +421,8 @@ def _aimdo_device_ready(device):
                 _aimdo_readiness_warning_keys.add(warning_key)
             _aimdo_readiness_cache[target_device.index] = None
             return None
-        get_devctx(target_device.index)
+        if not get_devctx(target_device.index):
+            return False
         _aimdo_readiness_cache[target_device.index] = True
         return True
     except RuntimeError as exc:
@@ -515,12 +509,6 @@ def _initialize_aimdo_visible_cuda_devices():
         logger.info("[MultiGPU] CUDA unavailable; skipping multi-device aimdo initialization")
         return False
 
-    try:
-        from comfy_aimdo import control as aimdo_control
-    except ImportError:
-        logger.warning("[MultiGPU] comfy_aimdo unavailable during multi-device initialization")
-        return False
-
     device_ids = list(range(torch.cuda.device_count()))
     ready_device_ids = []
     unverified_device_ids = []
@@ -531,9 +519,6 @@ def _initialize_aimdo_visible_cuda_devices():
             continue
         if ready:
             ready_device_ids.append(device_id)
-
-    _aimdo_initialized_devices.clear()
-    _aimdo_initialized_devices.update(ready_device_ids)
 
     if len(ready_device_ids) == len(device_ids):
         logger.info(f"[MultiGPU] comfy_aimdo already initialized for CUDA devices {device_ids}")
@@ -556,30 +541,9 @@ def _initialize_aimdo_visible_cuda_devices():
             "falling back to legacy ModelPatcher per device"
         )
     _patch_dynamic_model_patcher_for_aimdo_devices()
-    if len(device_ids) > 1:
-        return False
-
-    init_device = getattr(aimdo_control, "init_device", None)
-    if not callable(init_device):
-        logger.warning(
-            "[MultiGPU] comfy_aimdo.control.init_device missing; skipping multi-device initialization"
-        )
-        return False
-
-    initialized_any = False
-    for device_index in range(torch.cuda.device_count()):
-        if device_index in _aimdo_initialized_devices:
-            continue
-        logger.info(f"[MultiGPU] Initializing comfy_aimdo for CUDA device {device_index}")
-        initialized = bool(init_device(device_index))
-        logger.info(f"[MultiGPU] comfy_aimdo init_device({device_index}) -> {initialized}")
-        _aimdo_readiness_cache[device_index] = initialized
-        if initialized:
-            _aimdo_initialized_devices.add(device_index)
-            _aimdo_legacy_fallback_devices.discard(device_index)
-            initialized_any = True
-
-    return initialized_any
+    # ComfyUI owns initialization and headroom. Never rebuild a live context
+    # when the readiness probe is unavailable, even on a single GPU.
+    return False
 
 
 def _patch_comfy_sample_runtime_device():

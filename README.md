@@ -18,8 +18,9 @@ in sequence.
 were made with an LLM assistant (GPT-6.1 Sol). This works on my machine; support
 for other setups or checkpoints is outside scope.**
 
-I run ComfyUI on CachyOS Linux with rootless Docker: an **RTX 4080 16 GB** for
-diffusion and an **RTX 3060 12 GB** for CLIP/VAE and donor storage.
+The current CachyOS deployment exposes only the **RTX 4080 16 GB** to
+ComfyUI in rootless Docker. DisTorch2 uses CPU memory for donor storage.
+Earlier dual-GPU validation also used an RTX 3060.
 
 Tested models include Krea2 with LoRA/DyPE, FLUX.1/2, Z-Image, Qwen Image 2.1,
 SDXL/Pony, Ideogram 4, Wan Animate, MiniMax H3 and LTX-2.5. Workflow-switching

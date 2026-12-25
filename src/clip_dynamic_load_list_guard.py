@@ -79,9 +79,11 @@ def _graph_requires_guard(module):
     return False
 
 
-def _safe_dynamic_load_list(self, default_device=None):
+def _safe_dynamic_load_list(self, default_device=None, modules=None):
     loading = []
     for n, m in _iter_named_modules_nonrecursive(self.model):
+        if modules is not None and m not in modules:
+            continue
         default = False
         params = dict(m.named_parameters(recurse=False))
         for name, _ in _iter_named_parameters_nonrecursive(m):
@@ -127,15 +129,17 @@ def register_clip_dynamic_load_list_guard():
     if getattr(original, _PATCH_MARKER, False):
         return False
 
-    def guarded_load_list(self, for_dynamic=False, default_device=None):
-        if not for_dynamic:
-            return original(self, for_dynamic=for_dynamic, default_device=default_device)
-
-        if _graph_requires_guard(self.model):
+    def guarded_load_list(self, for_dynamic=False, default_device=None, modules=None):
+        if for_dynamic and _graph_requires_guard(self.model):
             logger.info("[MultiGPU] Using non-recursive ModelPatcherDynamic._load_list guard")
-            return _safe_dynamic_load_list(self, default_device=default_device)
+            return _safe_dynamic_load_list(self, default_device=default_device, modules=modules)
 
-        return original(self, for_dynamic=for_dynamic, default_device=default_device)
+        # Older cores have no modules keyword. An empty selection means load nothing.
+        if modules is None:
+            return original(self, for_dynamic=for_dynamic, default_device=default_device)
+        return original(
+            self, for_dynamic=for_dynamic, default_device=default_device, modules=modules
+        )
 
     setattr(guarded_load_list, _PATCH_MARKER, True)
     patcher._load_list = guarded_load_list

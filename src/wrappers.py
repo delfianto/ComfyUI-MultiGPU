@@ -4,6 +4,7 @@ All node override/wrapper generation functions consolidated in one location
 """
 
 import hashlib
+import inspect
 import logging
 from typing import Any
 
@@ -28,6 +29,15 @@ def _create_distorch_safetensor_v2_override(
 ):
     """Internal factory function creating DisTorch2 override class with parameterized device selection behavior."""
     from .distorch_2 import register_patched_safetensor_modelpatcher
+
+    try:
+        option = inspect.signature(getattr(cls, cls.FUNCTION)).parameters.get("disable_dynamic")
+    except (TypeError, ValueError):
+        option = None
+    native_switch = option is not None and option.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
 
     class NodeOverrideDisTorchSafetensorV2(cls):
         @classmethod
@@ -118,8 +128,6 @@ def _create_distorch_safetensor_v2_override(
                 if apply_device_kwarg_workaround:
                     clean_kwargs["device"] = "default"
 
-                register_patched_safetensor_modelpatcher()
-
                 vram_string = ""
                 if virtual_vram_gb > 0:
                     vram_string = f"{device_value};{virtual_vram_gb};{donor_device}"
@@ -131,11 +139,17 @@ def _create_distorch_safetensor_v2_override(
                     if expert_mode_allocations or vram_string
                     else ""
                 )
+                if full_allocation:
+                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 import comfy.model_patcher
 
-                with legacy_patcher_for_distorch(comfy.model_patcher, bool(full_allocation)):
+                if full_allocation and native_switch:
+                    clean_kwargs["disable_dynamic"] = True
+                with legacy_patcher_for_distorch(
+                    comfy.model_patcher, bool(full_allocation) and not native_switch
+                ):
                     out = yield fn, args, clean_kwargs
 
                 model_to_check = None
@@ -262,8 +276,6 @@ def override_class_with_distorch_gguf(cls):
                     ]
                 }
 
-                register_patched_safetensor_modelpatcher()
-
                 vram_string = ""
                 if virtual_vram_gb > 0:
                     if use_other_vram:
@@ -282,6 +294,8 @@ def override_class_with_distorch_gguf(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
+                if full_allocation:
+                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 out = yield fn, args, clean_kwargs
@@ -361,8 +375,6 @@ def override_class_with_distorch_gguf_v2(cls):
                     ]
                 }
 
-                register_patched_safetensor_modelpatcher()
-
                 vram_string = ""
                 if virtual_vram_gb > 0:
                     vram_string = f"{compute_device};{virtual_vram_gb};{donor_device}"
@@ -374,6 +386,8 @@ def override_class_with_distorch_gguf_v2(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
+                if full_allocation:
+                    register_patched_safetensor_modelpatcher()
 
                 logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
 
@@ -454,8 +468,6 @@ def override_class_with_distorch_clip(cls):
                     ]
                 }
 
-                register_patched_safetensor_modelpatcher()
-
                 vram_string = ""
                 if virtual_vram_gb > 0:
                     if use_other_vram:
@@ -474,6 +486,8 @@ def override_class_with_distorch_clip(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
+                if full_allocation:
+                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 out = yield fn, args, clean_kwargs
@@ -552,8 +566,6 @@ def override_class_with_distorch_clip_no_device(cls):
                     ]
                 }
 
-                register_patched_safetensor_modelpatcher()
-
                 vram_string = ""
                 if virtual_vram_gb > 0:
                     if use_other_vram:
@@ -572,6 +584,8 @@ def override_class_with_distorch_clip_no_device(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
+                if full_allocation:
+                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 out = yield fn, args, clean_kwargs

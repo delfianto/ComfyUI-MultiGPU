@@ -126,6 +126,19 @@ class PeerTests(unittest.TestCase):
 
 
 class MemoryTests(unittest.TestCase):
+    def test_audio_layers_need_runtime_cast_support_and_lazy_bias_is_not_read(self):
+        module = load_module("memory_utils")
+        self.assertFalse(module.supports_donor(torch.nn.Conv1d(2, 4, 3)))
+
+        class AudioLayer(torch.nn.Module):
+            comfy_cast_weights = False
+
+            @property
+            def bias(self):
+                raise AssertionError("planner evaluated bias")
+
+        self.assertTrue(module.supports_donor(AudioLayer()))
+
     def test_weight_norm_storage(self):
         module = load_module("memory_utils")
         model = torch.nn.utils.parametrizations.weight_norm(torch.nn.Linear(3, 2))

@@ -270,6 +270,21 @@ class LoaderExecutionTests(unittest.TestCase):
         ):
             asyncio.run(exercise())
 
+    def test_native_disable_dynamic_does_not_replace_core_alias(self):
+        calls = []
+
+        def load(_self, *, disable_dynamic=False):
+            self.assertIs(self.patcher.CoreModelPatcher, self.core)
+            calls.append(disable_dynamic)
+            return (SimpleNamespace(model=SimpleNamespace()),)
+
+        node = self.node("override_class_with_distorch_safetensor_v2", load)
+        node.override(compute_device="cuda:0", virtual_vram_gb=0)
+        node.override(compute_device="cuda:0", virtual_vram_gb=1)
+        self.assertEqual(calls, [False, True])
+        self.registration.assert_called_once()
+        self.assert_restored()
+
     def test_async_setup_failure_and_empty_allocation_restore_core_alias(self):
         async def exercise():
             async def load(_self, **_kwargs):
@@ -280,6 +295,7 @@ class LoaderExecutionTests(unittest.TestCase):
 
             node = self.node("override_class_with_distorch_safetensor_v2", load)
             result = await node.override(compute_device="cuda:1", virtual_vram_gb=0.0)
+            self.registration.assert_not_called()
             self.assertFalse(hasattr(result[0].model, "_distorch_v2_meta"))
             self.assert_restored()
             self.registration.side_effect = ValueError("setup failure")

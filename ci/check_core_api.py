@@ -40,19 +40,42 @@ def main():
     mode.add_argument(
         "--dual-gpu", action="store_true", help="Test donor placement on CUDA 0 and 1"
     )
+    parser.add_argument("--aimdo", action="store_true", help="Exercise DynamicVRAM on CUDA 0")
+    parser.add_argument(
+        "--h3-audio", type=Path, help="MiniMax H3 audio VAE for a silent round trip"
+    )
+    parser.add_argument(
+        "--h3-unet", type=Path, help="MiniMax H3 packed diffusion model for a layer check"
+    )
     args = parser.parse_args()
+    if args.aimdo and not args.cpu_donor:
+        parser.error("--aimdo requires --cpu-donor")
+    if (args.h3_audio or args.h3_unet) and not args.aimdo:
+        parser.error("MiniMax checks require --aimdo and --cpu-donor")
     donor = "cuda:1" if args.dual_gpu else "cpu" if args.cpu_donor else None
     if donor:
         check_transfers(2 if args.dual_gpu else 1)
     core = args.comfyui.resolve()
     sys.path.insert(0, str(core))
-    # Keep CI CPU-only unless explicitly exercising a two-card installation.
+    # Keep CI CPU-only unless a donor check was requested.
     sys.argv = [str(core / "main.py")] + ([] if donor else ["--cpu"])
     import comfy.options
 
     comfy.options.enable_args_parsing()
+    if args.aimdo:
+        import comfy_aimdo.control as control
+
+        control.init()
     import comfy.model_management as mm
     import comfy.model_patcher as mp
+
+    if args.aimdo:
+        import comfy.memory_management
+
+        if not control.init_devices([(0, 0)]):
+            raise RuntimeError("AIMDO could not initialize CUDA 0")
+        mp.CoreModelPatcher = mp.ModelPatcherDynamic
+        comfy.memory_management.aimdo_enabled = True
     import comfy.sd
     import folder_paths
     import server
@@ -75,6 +98,7 @@ def main():
         "TripleCLIPLoaderMultiGPU",
         "QuadrupleCLIPLoaderMultiGPU",
         "CLIPVisionLoaderMultiGPU",
+        "VAELoaderDisTorch2MultiGPU",
         "UNETLoaderDisTorch2MultiGPU",
         "CLIPLoaderDisTorch2MultiGPU",
         "CheckpointLoaderSimpleDisTorch2MultiGPU",
@@ -146,8 +170,9 @@ def main():
             torch.manual_seed(123)
             layers = [comfy.ops.manual_cast.Linear(1024, 1024) for _ in range(4)]
             for layer in layers:
-                torch.nn.init.eye_(layer.weight)
-                torch.nn.init.constant_(layer.bias, 0.25)
+                # AIMDO leaves both parameters lazy until checkpoint assignment.
+                layer.weight = torch.nn.Parameter(torch.eye(1024))
+                layer.bias = torch.nn.Parameter(torch.full((1024,), 0.25))
             network = torch.nn.Sequential(*layers)
             inputs = torch.randn(2, 1024)
             expected = network(inputs)
@@ -158,6 +183,7 @@ def main():
             )
             compute = torch.device("cuda:0")
             distributed = mp.ModelPatcher(network, compute, torch.device("cpu"))
+            setattr(distributed, "is_clip", True)
             mm.load_models_gpu([distributed])
             devices = [str(layer.weight.device) for layer in layers]
             assert set(devices) == {"cuda:0", donor}, devices
@@ -177,7 +203,96 @@ def main():
             torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
             mm.unload_all_models()
             print(f"Distributed forward pass matched CPU reference: {devices}")
+    if args.aimdo:
+        assert implementation._aimdo_device_ready(torch.device("cuda:0")) is True
+        with torch.inference_mode():
+            if args.h3_audio:
+                check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
+            if args.h3_unet:
+                check_quantized(args.h3_unet, nodes, folder_paths, mm)
+        assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
     print(f"Stable API import passed: {len(required)} loader schemas and patched core signatures")
+
+
+def register_weight(path, category, folder_paths):
+    path = path.resolve(strict=True)
+    folder_paths.add_model_folder_path(category, str(path.parent), is_default=True)
+    assert Path(folder_paths.get_full_path_or_raise(category, path.name)).resolve() == path
+    return path.name
+
+
+def check_audio(path, nodes, folder_paths, mm, mp):
+    import torch
+
+    name = register_weight(path, "vae", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["VAELoaderDisTorch2MultiGPU"]()
+    for budget in (0.0, 0.25):
+        (vae,) = loader.override(
+            vae_name=name,
+            compute_device="cuda:0",
+            donor_device="cpu",
+            virtual_vram_gb=budget,
+            eject_models=False,
+        )
+        try:
+            assert vae.patcher.is_dynamic() == (budget == 0)
+            assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
+            signal = torch.zeros(1, 48000, 2)
+            latent = vae.encode(signal)
+            result = vae.decode(latent)
+            assert torch.isfinite(latent).all() and torch.isfinite(result).all()
+            assert result.shape == signal.shape
+            if budget:
+                assert {p.device.type for p in vae.first_stage_model.parameters()} == {
+                    "cuda",
+                    "cpu",
+                }
+            print(f"H3 audio round trip passed with {budget} GiB donor")
+        finally:
+            mm.unload_all_models()
+
+
+def check_quantized(path, nodes, folder_paths, mm):
+    import torch
+    from comfy_kitchen.tensor import QuantizedTensor
+
+    name = register_weight(path, "diffusion_models", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["UNETLoaderDisTorch2MultiGPU"]()
+    (model,) = loader.override(
+        unet_name=name,
+        weight_dtype="default",
+        compute_device="cuda:0",
+        donor_device="cpu",
+        virtual_vram_gb=12,
+        eject_models=False,
+    )
+    try:
+        device = torch.device("cuda:0")
+        reference = {}
+        for _ in range(2):
+            mm.load_models_gpu([model])
+            for source in ("cpu", "cuda:0"):
+                layer = next(
+                    m
+                    for m in model.model.modules()
+                    if isinstance(getattr(m, "weight", None), QuantizedTensor)
+                    and m.weight.ndim == 2
+                    and str(m.weight.device) == source
+                )
+                result = layer(
+                    torch.ones(1, layer.weight.shape[1], device=device, dtype=torch.bfloat16)
+                )
+                assert torch.isfinite(result).all()
+                if source in reference:
+                    torch.testing.assert_close(result.cpu(), reference[source])
+                else:
+                    reference[source] = result.cpu()
+            assert model.loaded_size() > 0
+            print(f"H3 quantized layers passed, compute bytes {model.loaded_size()}")
+            mm.free_memory(mm.get_free_memory(device) + 64 * 1024**2, device)
+            assert model.loaded_size() == 0
+    finally:
+        mm.unload_all_models()
 
 
 if __name__ == "__main__":

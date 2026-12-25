@@ -23,7 +23,7 @@ from .distributed_memory import (
     register_quantized_allocation_guard,
     resident_storage_bytes,
 )
-from .memory_utils import model_parameter_bytes
+from .memory_utils import model_parameter_bytes, supports_donor
 from .model_management_mgpu import multigpu_memory_log
 
 
@@ -249,7 +249,8 @@ def register_patched_safetensor_modelpatcher():
             inner_model = self.model
             inner_model_id = id(inner_model)
 
-            if not hasattr(inner_model, "_distorch_v2_meta"):
+            metadata = getattr(inner_model, "_distorch_v2_meta", None)
+            if not metadata or not metadata.get("full_allocation"):
                 logger.debug(
                     f"[DISTORCH_SKIP] ModelPatcher=0x{mp_id:x} inner_model=0x{inner_model_id:x} type={type(inner_model).__name__} - no metadata, using standard loading"
                 )
@@ -259,7 +260,7 @@ def register_patched_safetensor_modelpatcher():
                 return result
 
             previously_loaded = self.loaded_size()
-            allocations = inner_model._distorch_v2_meta["full_allocation"]
+            allocations = metadata["full_allocation"]
 
             if not hasattr(self.model, "_distorch_high_precision_loras"):
                 self.model._distorch_high_precision_loras = True
@@ -340,12 +341,15 @@ def register_patched_safetensor_modelpatcher():
                     mem_counter += module_size
                     continue
 
-                # Step 1: Write block/tensor to compute device first
-                module_object.to(device_to)
-
-                # Step 2: Apply LoRa patches while on compute device
                 weight_key = f"{module_name}.weight"
                 bias_key = f"{module_name}.bias"
+                block_target_device = device_assignments["block_assignments"].get(
+                    module_name, device_to
+                )
+                has_patches = weight_key in self.patches or bias_key in self.patches
+                # Only LoRA arithmetic requires staging on compute. Keep packed
+                # donor tensors and their scales together on their destination.
+                module_object.to(device_to if has_patches else block_target_device)
 
                 if weight_key in self.patches:
                     self.patch_weight_to_device(weight_key, device_to=device_to)
@@ -356,12 +360,6 @@ def register_patched_safetensor_modelpatcher():
                     self.patch_weight_to_device(bias_key, device_to=device_to)
                 if bias_key in self.weight_wrapper_patches:
                     module_object.bias_function.extend(self.weight_wrapper_patches[bias_key])
-
-                # Step 3: FP8 casting for CPU storage (if enabled)
-                block_target_device = device_assignments["block_assignments"].get(
-                    module_name, device_to
-                )
-                has_patches = weight_key in self.patches or bias_key in self.patches
 
                 if (
                     not high_precision_loras
@@ -381,12 +379,9 @@ def register_patched_safetensor_modelpatcher():
                                 f"[MultiGPU DisTorch V2] Cast {module_name}.{param_name} to FP8 for CPU storage"
                             )
 
-                # Step 4: Move to ultimate destination based on DisTorch assignment
-                if str(block_target_device) != str(device_to):
-                    logger.debug(
-                        f"[MultiGPU DisTorch V2] Moving {module_name} from {device_to} to {block_target_device}"
-                    )
-                    module_object.to(block_target_device)
+                if torch.device(block_target_device) != torch.device(device_to):
+                    if has_patches:
+                        module_object.to(block_target_device)
                     module_object.comfy_cast_weights = True
 
                 # Mark as patched and update memory counter
@@ -421,16 +416,14 @@ def _extract_clip_head_blocks(raw_block_list, compute_device):
     head_memory = 0
     block_assignments = {}
 
-    block_assignments = {}
-
     for item in raw_block_list:
-        module_size, module_name, module_object, params = unpack_load_item(item)
+        module_size, module_name, _, _ = unpack_load_item(item)
         if any(kw in module_name.lower() for kw in head_keywords):
-            head_blocks.append((module_size, module_name, module_object, params))
+            head_blocks.append(item)
             block_assignments[module_name] = compute_device
             head_memory += module_size
         else:
-            distributable_blocks.append((module_size, module_name, module_object, params))
+            distributable_blocks.append(item)
 
     return head_blocks, distributable_blocks, block_assignments, head_memory
 
@@ -523,7 +516,6 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
     logger.info(dash_line)
 
     block_summary = {}
-    block_list = []
     memory_by_type = defaultdict(int)
     total_memory = 0
 
@@ -567,16 +559,13 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
             (module_name, module_object, type(module_object).__name__, module_size)
         )
 
-    block_list = [
-        b
-        for b in distributable_all_blocks
-        if (b[3] >= MIN_BLOCK_THRESHOLD and hasattr(b[1], "bias"))
-    ]
-    tiny_block_list = [b for b in distributable_all_blocks if b not in block_list]
-
-    logger.debug(f"[MultiGPU DisTorch V2] Total blocks: {len(all_blocks)}")
-    logger.debug(f"[MultiGPU DisTorch V2] Distributable blocks: {len(block_list)}")
-    logger.debug(f"[MultiGPU DisTorch V2] Tiny blocks (<0.01%): {len(tiny_block_list)}")
+    block_list = []
+    for block in distributable_all_blocks:
+        name, module, _, size = block
+        if size >= MIN_BLOCK_THRESHOLD and supports_donor(module):
+            block_list.append(block)
+        else:
+            block_assignments[name] = compute_device
 
     logger.info("    DisTorch2 Model Layer Distribution")
     logger.info(dash_line)
@@ -617,69 +606,26 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
                 assigned_to_donor = True
                 break  # Move to the next block
 
-        if not assigned_to_donor:  # Note - small rounding errors and tensor-fitting on devices make a block occasionally an orphan. We treat orphans the same as tiny_block_list as they are generally small rounding errors
+        if not assigned_to_donor:
             block_assignments[block_name] = compute_device
 
-    if tiny_block_list:
-        for block_name, _module, block_type, block_memory in tiny_block_list:
-            block_assignments[block_name] = compute_device
-
-    # Populate device_assignments from the final block_assignments
-    for block_name, device in block_assignments.items():
-        # Find the block in the original list to get all its info
-        for b_name, b_module, b_type, b_mem in all_blocks:
-            if b_name == block_name:
-                device_assignments[device].append((b_name, b_module, b_type, b_mem))
-                break
+    # Include small and compute-only blocks exactly once in each device total.
+    for block in all_blocks:
+        device_assignments[block_assignments[block[0]]].append(block)
 
     logger.info("DisTorch2 Model Final Device/Layer Assignments")
     logger.info(dash_line)
     logger.info(fmt_assign.format("Device", "Layers", "Memory (MB)", "% Total"))
     logger.info(dash_line)
-
-    if tiny_block_list:
-        tiny_block_memory = sum(b[3] for b in tiny_block_list)
-        tiny_mem_mb = tiny_block_memory / (1024 * 1024)
-        tiny_mem_percent = (tiny_block_memory / total_memory) * 100 if total_memory > 0 else 0
-        device_label = f"{compute_device} (<0.01%)"
-        logger.info(
-            fmt_assign.format(
-                device_label,
-                str(len(tiny_block_list)),
-                f"{tiny_mem_mb:.2f}",
-                f"{tiny_mem_percent:.1f}%",
-            )
-        )
-        logger.debug(
-            f"[MultiGPU DisTorch V2] Tiny block memory breakdown: {tiny_block_memory} bytes ({tiny_mem_mb:.2f} MB), which is {tiny_mem_percent:.4f}% of total model memory."
-        )
-
-    total_assigned_memory = 0
-    device_memories = {}
-
-    for device, blocks in device_assignments.items():
-        dist_blocks = [b for b in blocks if b[3] >= MIN_BLOCK_THRESHOLD]
-        if not dist_blocks:
+    for device in sorted_devices:
+        blocks = device_assignments[device]
+        if not blocks:
             continue
-
-        device_memory = sum(b[3] for b in dist_blocks)
-        device_memories[device] = device_memory
-        total_assigned_memory += device_memory
-
-    sorted_assignments = sorted(device_memories.keys(), key=lambda d: (d == "cpu", d))
-
-    for dev in sorted_assignments:
-        # Get only the distributed blocks for the count
-        dist_blocks = [b for b in device_assignments[dev] if b[3] >= MIN_BLOCK_THRESHOLD]
-        if not dist_blocks:
-            continue
-
-        mem_mb = device_memories[dev] / (1024 * 1024)
-        mem_percent = (device_memories[dev] / total_memory) * 100 if total_memory > 0 else 0
+        size = sum(block[3] for block in blocks)
+        percent = size / total_memory * 100 if total_memory else 0
         logger.info(
-            fmt_assign.format(dev, str(len(dist_blocks)), f"{mem_mb:.2f}", f"{mem_percent:.1f}%")
+            fmt_assign.format(device, str(len(blocks)), f"{size / 2**20:.2f}", f"{percent:.1f}%")
         )
-
     logger.info(dash_line)
 
     return {"device_assignments": device_assignments, "block_assignments": block_assignments}
