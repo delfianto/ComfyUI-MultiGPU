@@ -49,6 +49,20 @@ def allocation_memory_required(plan):
     return dict(required)
 
 
+def preserve_fixed_placement(core_partial_unload):
+    """Decline partial eviction of a fixed split so LoadedModel falls back to detach."""
+
+    @wraps(core_partial_unload)
+    def partially_unload(self, *args, **kwargs):
+        metadata = getattr(self.model, "_distorch_v2_meta", None)
+        if metadata and metadata.get("full_allocation"):
+            # Core can't distinguish pre-existing donor weights from freed compute bytes.
+            return 0
+        return core_partial_unload(self, *args, **kwargs)
+
+    return partially_unload
+
+
 def preserve_distributed_eviction(core_free_memory, model_management):
     """Let core evict normal models first, then unused cross-device residents."""
 

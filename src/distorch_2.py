@@ -19,7 +19,9 @@ from .device_utils import get_device_list
 from .distributed_memory import (
     allocation_memory_required,
     preserve_distributed_eviction,
+    preserve_fixed_placement,
     register_quantized_allocation_guard,
+    resident_storage_bytes,
 )
 from .memory_utils import model_parameter_bytes
 from .model_management_mgpu import multigpu_memory_log
@@ -256,6 +258,7 @@ def register_patched_safetensor_modelpatcher():
                     del self._distorch_block_assignments
                 return result
 
+            previously_loaded = self.loaded_size()
             allocations = inner_model._distorch_v2_meta["full_allocation"]
 
             if not hasattr(self.model, "_distorch_high_precision_loras"):
@@ -393,12 +396,18 @@ def register_patched_safetensor_modelpatcher():
             self.model.current_weight_patches_uuid = self.patches_uuid
 
             self.model.device = device_to
+            # Core's counter covers load_device only. Donor storage is tracked separately.
+            resident = resident_storage_bytes(self.model).get(torch.device(device_to), 0)
+            self.model.model_loaded_weight_memory = resident
 
             logger.info("[MultiGPU DisTorch V2] DisTorch loading completed.")
             logger.info(f"[MultiGPU DisTorch V2] Total memory: {mem_counter / (1024 * 1024):.2f}MB")
 
-            return 0
+            return resident - previously_loaded
 
+        comfy.model_patcher.ModelPatcher.partially_unload = preserve_fixed_placement(
+            comfy.model_patcher.ModelPatcher.partially_unload
+        )
         comfy.model_patcher.ModelPatcher.partially_load = new_partially_load
         comfy.model_patcher.ModelPatcher._distorch_patched = True
         logger.info("[MultiGPU Core Patching] Successfully patched ModelPatcher.partially_load")

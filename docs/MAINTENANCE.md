@@ -69,9 +69,15 @@ registry contract. Dynamic logger methods use an explicit `Any` boundary.
 DisTorch uses the core VRAM state and full-load override to select the weight
 budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
 The regression suite covers all four scheduling branches and forced full loads.
-All 55 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 56 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The quality workflow checks the latest stable release weekly and on push,
 pull request or manual dispatch.
+
+DisTorch2 reports only the weights resident on the compute device to the core
+scheduler. When memory pressure requires eviction, core unloads the entire
+fixed split to avoid counting existing donor weights as freed GPU memory.
+With Krea2 Refiner on the RTX 4080, the scheduler reported 8796.54 MiB both
+before eviction and after reload. The CPU held another 4070.30 MiB.
 
 Run these checks from the fork with the ComfyUI environment. Use the
 CPU donor option for one GPU and the dual GPU option for two idle cards.

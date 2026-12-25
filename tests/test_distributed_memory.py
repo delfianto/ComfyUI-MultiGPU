@@ -21,6 +21,19 @@ class DistributedMemoryTests(unittest.TestCase):
     def model(self, parameters, buffers=()):
         return SimpleNamespace(parameters=lambda: iter(parameters), buffers=lambda: iter(buffers))
 
+    def test_fixed_split_defers_partial_eviction_to_core_detach(self):
+        core = Mock(return_value=123)
+        unload = self.module.preserve_fixed_placement(core)
+        patcher = SimpleNamespace(model=SimpleNamespace())
+        for meta in (None, {}, {"full_allocation": ""}):
+            patcher.model._distorch_v2_meta = meta
+            self.assertEqual(unload(patcher, "cpu", memory_to_free=100), 123)
+            core.assert_called_once_with(patcher, "cpu", memory_to_free=100)
+            core.reset_mock()
+        patcher.model._distorch_v2_meta = {"full_allocation": "#cuda:0;4;cpu"}
+        self.assertEqual(unload(patcher, "cpu", 100), 0)
+        core.assert_not_called()
+
     def test_real_tied_parameters_and_buffer_views_count_one_storage(self):
         model = torch.nn.Module()
         model.weight = torch.nn.Parameter(torch.ones(8))

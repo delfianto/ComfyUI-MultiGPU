@@ -136,6 +136,8 @@ def main():
     patcher = mp.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
     mm.load_models_gpu([patcher], force_full_load=True)
     assert model.weight.device.type == "cpu"
+    assert patcher.loaded_size() == sum(p.numel() * p.element_size() for p in model.parameters())
+    assert patcher.partially_load(torch.device("cpu")) == 0
     mm.unload_all_models()
     if donor:
         import comfy.ops
@@ -159,6 +161,19 @@ def main():
             mm.load_models_gpu([distributed])
             devices = [str(layer.weight.device) for layer in layers]
             assert set(devices) == {"cuda:0", donor}, devices
+            compute_bytes = sum(
+                p.numel() * p.element_size() for p in network.parameters() if p.device == compute
+            )
+            assert distributed.loaded_size() == compute_bytes
+            assert distributed.partially_load(compute) == 0
+            assert distributed.partially_unload(torch.device("cpu"), 1) == 0
+            assert distributed.loaded_size() == compute_bytes
+            torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
+            mm.unload_all_models()
+            assert distributed.loaded_size() == 0
+            assert all(p.device.type == "cpu" for p in network.parameters())
+            mm.load_models_gpu([distributed])
+            assert distributed.loaded_size() == compute_bytes
             torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
             mm.unload_all_models()
             print(f"Distributed forward pass matched CPU reference: {devices}")
