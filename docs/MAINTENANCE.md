@@ -71,7 +71,7 @@ ComfyUI owns the scheduling loop for every loader, including fixed splits.
 The API audit checks that model loading, eviction, stream lookup, device
 selectors, sampling, dynamic traversal and codec methods retain their original
 identities after registration and after exercising fixed placement.
-All 73 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 79 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -105,14 +105,17 @@ with [upstream 42fcf29](https://github.com/Comfy-Org/ComfyUI/tree/42fcf290e59d10
 The two copies of `comfy/sd.py` and `comfy/supported_models.py` matched byte
 for byte. The upstream differences in `nodes.py` and `comfy_extras` did not
 add a model loader. The installed CPU audit compares required inputs, type
-and weight dtype choices and output order for both wrappers of ten core loaders.
+and weight dtype choices and output order across all 23 dual-wrapped and two
+standard-only core and `comfy_extras` loaders, and verifies that wrapped V3
+`io.ComfyNode` providers register as V1 classes so `/object_info` exposes
+every MultiGPU socket.
 
 | Scope | Coverage and remaining work |
 | --- | --- |
-| Diffusion models and CLIP | UNET, single through quadruple CLIP, CLIP Vision and VAE loaders inherit native schemas. Single CLIP includes FLUX.3, MiniMax, Krea2, MOSS Image, Fibo2, PAN2 and YuE2. This checks registration and selectors. Individual weights still need execution tests. |
+| Diffusion models and CLIP | UNET, single through quadruple CLIP, CLIP Vision and VAE loaders inherit native schemas. Single CLIP includes FLUX.3, MiniMax, Krea2, MOSS Image, Fibo2, PAN2 and YuE2. On the RTX 4080 (`--cpu-donor --aimdo`), dynamic and 1.0 GiB CPU-donor execution checks passed for `krea2`, `fibo2`, `moss_image`, `qwen_image` and `ideogram4` text encoders (cosine similarity above 0.9999) and for `krea2-raw`, `moss-image-base`, `fibo2-dev`, `qwen-image-2.1-base` and `anima-anisee-aesthetic-v2.0` INT8 ConvRot diffusion models. |
 | Checkpoints | Advanced nodes use `comfy.sd.load_checkpoint_guess_config` for conversion, dtype, tokenizer metadata, model detection and reload factories. Simple, image-only and unCLIP loaders expose standard and DisTorch2 wrappers. |
-| Audio and video | Native LTXAVTextEncoderLoader, LTXVAudioVAELoader and AudioEncoderLoader have no dedicated wrappers. Use core device selectors for compatible CLIP and VAE outputs. Separate audio encoder outputs need their own placement tests. |
-| Specialty models | Native ModelPatchLoader, LatentUpscaleModelLoader, UpscaleModelLoader, FrameInterpolationModelLoader, OpticalFlowLoader, LoadDA3Model, LoadMoGeModel, LoadBackgroundRemovalModel and SAM3DBody_Loader use specialized objects. They have no dedicated MultiGPU wrappers. |
+| Audio and video | `LTXAVTextEncoderLoader`, `LTXVAudioVAELoader` and `AudioEncoderLoader` expose standard and DisTorch2 wrappers via V3 `io.ComfyNode` normalization. Required `device` widgets are replaced in place without duplicate optional keys, and wrapper `.load_device` attributes stay synchronized with the retargeted patcher. |
+| Specialty models | `ModelPatchLoader`, `LatentUpscaleModelLoader`, `OpticalFlowLoader`, `LoadDA3Model`, `LoadMoGeModel`, `LoadBackgroundRemovalModel` and `SAM3DBody_Loader` expose standard and DisTorch2 wrappers; pure-`torch.nn` `UpscaleModelLoader` and `FrameInterpolationModelLoader` expose standard placement wrappers. Pristine dynamic patchers without a reload factory reuse unloaded weights safely, and direct-call patchers (`LoadDA3Model`, `OpticalFlowLoader`, `SAM3DBody_Loader`, `LatentUpscaleModelLoader`) translate `get_torch_device()` caller tensors to and from `load_device` while preserving recurrent state and CPU metadata. On the RTX 4080, `UpscaleModelLoaderMultiGPU` (`remacri.safetensors`, GPU/CPU max difference 0.002408), `ModelPatchLoaderDisTorch2MultiGPU` (`supir-v0f-fp16.safetensors`, dynamic and 1.0 GiB CPU split) and synthetic RAFT optical flow and RIFE frame interpolation checks passed. Real-weight inference for uninstalled specialty checkpoints (DA3, MoGe, BiRefNet, SAM3D Body, LTXAV, standalone audio encoders) remains untested locally. |
 | Adapters and legacy nodes | Core LoRA nodes consume existing patchers. The legacy config-file CheckpointLoader, GLIGEN, hypernetwork, PhotoMaker and style loaders remain outside the advanced loader. |
 
 On the isolated RTX 4080, DreamShaper v8 and SDXL Base 1.0 matched native
@@ -121,11 +124,14 @@ mixed and CPU placement checks passed. All four vision checkpoint wrappers
 preserved the output order with an absent vision component. A checkpoint
 with embedded vision weights remains untested. Standalone CLIP Vision H
 embedding cosine similarity exceeded 0.999999 on CUDA, a 0.5 GiB CPU split
-and CPU alone. The static vision path uses core's clone API only for fresh,
-unpatched encoders without a reload factory.
+and CPU alone. Loaders without a core reload factory reuse core's static
+clone path only for fresh, unpatched, unloaded outputs.
 
-Use `--checkpoint PATH` for a complete SD 1.x or SDXL checkpoint and
-`--vision PATH` for CLIP Vision H with `--cpu-donor --aimdo` in the API audit.
+Use `--checkpoint PATH` for a complete SD 1.x or SDXL checkpoint,
+`--vision PATH` for CLIP Vision H, `--upscale-model PATH` for Spandrel
+upscalers, `--model-patch PATH` for model patches, and repeatable
+`--clip-probe TYPE:PATH` / `--unet-probe PATH` flags with
+`--cpu-donor --aimdo` in the API audit.
 
 ### Loader wrappers and memory management audit
 

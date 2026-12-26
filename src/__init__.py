@@ -544,6 +544,49 @@ NODE_CLASS_MAPPINGS["DiffControlNetLoaderDisTorch2MultiGPU"] = (
     override_class_with_distorch_safetensor_v2(GLOBAL_NODE_CLASS_MAPPINGS["DiffControlNetLoader"])
 )
 
+
+def _register_optional_core_loaders():
+    ltx_av_encoder = GLOBAL_NODE_CLASS_MAPPINGS.get("LTXAVTextEncoderLoader")
+    if ltx_av_encoder is not None:
+        NODE_CLASS_MAPPINGS["LTXAVTextEncoderLoaderMultiGPU"] = override_class_clip(ltx_av_encoder)
+        NODE_CLASS_MAPPINGS["LTXAVTextEncoderLoaderDisTorch2MultiGPU"] = (
+            override_class_with_distorch_safetensor_v2_clip(ltx_av_encoder)
+        )
+
+    for loader_id in ("AudioEncoderLoader", "LoadMoGeModel", "LoadBackgroundRemovalModel"):
+        loader = GLOBAL_NODE_CLASS_MAPPINGS.get(loader_id)
+        if loader is not None:
+            NODE_CLASS_MAPPINGS[loader_id + "MultiGPU"] = override_class_clip_no_device(loader)
+            NODE_CLASS_MAPPINGS[loader_id + "DisTorch2MultiGPU"] = (
+                override_class_with_distorch_safetensor_v2_clip_no_device(loader)
+            )
+
+    for loader_id, direct_model in (
+        ("LTXVAudioVAELoader", False),
+        ("ModelPatchLoader", False),
+        ("LatentUpscaleModelLoader", True),
+        ("OpticalFlowLoader", True),
+        ("LoadDA3Model", True),
+        ("SAM3DBody_Loader", True),
+    ):
+        loader = GLOBAL_NODE_CLASS_MAPPINGS.get(loader_id)
+        if loader is not None:
+            NODE_CLASS_MAPPINGS[loader_id + "MultiGPU"] = override_class(
+                loader, direct_model=direct_model
+            )
+            NODE_CLASS_MAPPINGS[loader_id + "DisTorch2MultiGPU"] = (
+                override_class_with_distorch_safetensor_v2(loader, direct_model=direct_model)
+            )
+
+    # Pure torch.nn descriptors have no cast-capable layers to split across donors.
+    for loader_id in ("UpscaleModelLoader", "FrameInterpolationModelLoader"):
+        loader = GLOBAL_NODE_CLASS_MAPPINGS.get(loader_id)
+        if loader is not None:
+            NODE_CLASS_MAPPINGS[loader_id + "MultiGPU"] = override_class(loader)
+
+
+_register_optional_core_loaders()
+
 logger.info("[MultiGPU] Initiating custom_node Registration. . .")
 dash_line = "-" * 47
 fmt_reg = "{:<30}{:>5}{:>10}"

@@ -1,0 +1,615 @@
+"""V3 ComfyNode provider adaptation, specialty loaders and direct-model routing."""
+
+import asyncio
+import inspect
+import sys
+import unittest
+from contextlib import contextmanager, nullcontext
+from types import ModuleType, SimpleNamespace
+from typing import Any
+from unittest.mock import Mock, patch
+
+import torch
+from test_regressions import SOURCE, load_module
+
+
+class _FakeV3Base:
+    """Mimics ComfyUI V3 _ComfyNodeBaseInternal @final properties and EXECUTE_NORMALIZED."""
+
+    FUNCTION = "EXECUTE_NORMALIZED"
+    RETURN_TYPES = ["SPECIALTY_MODEL"]
+    RETURN_NAMES = ["specialty"]
+    OUTPUT_IS_LIST = [False]
+    OUTPUT_TOOLTIPS = ["Loaded specialty model"]
+    DESCRIPTION = "V3 specialty loader"
+    EXPERIMENTAL = True
+    DEPRECATED = False
+    DEV_ONLY = False
+    INPUT_IS_LIST = False
+    NOT_IDEMPOTENT = False
+
+    @classmethod
+    def GET_SCHEMA(cls):
+        return SimpleNamespace(
+            display_name="Load Specialty Model",
+            search_aliases=["specialty", "v3"],
+        )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model_name": (list(cls.OPTIONS),)}}
+
+    OPTIONS: tuple[str, ...] = ("alpha.safetensors",)
+
+
+class SpecialtyLoaderTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {
+            "device": "cuda:0",
+            "text_encoder_device": "cuda:0",
+            "unet_offload_device": "cpu",
+        }
+        self.package: Any = ModuleType("mgpu_regression")
+        self.package.__path__ = [str(SOURCE)]
+        for name in self.state:
+            setattr(self.package, f"get_current_{name}", lambda name=name: self.state[name])
+            setattr(
+                self.package,
+                f"set_current_{name}",
+                lambda value, name=name: self.state.__setitem__(name, value),
+            )
+        self.cuda = 0
+
+        @contextmanager
+        def cuda_guard(device, **_kwargs):
+            target = str(device)
+            previous = self.cuda
+            if target.startswith("cuda:"):
+                self.cuda = int(target.split(":")[1])
+            try:
+                yield
+            finally:
+                self.cuda = previous
+
+        @contextmanager
+        def runtime_guard(device, **_kwargs):
+            previous = self.state["device"]
+            self.state["device"] = str(device)
+            try:
+                with cuda_guard(device):
+                    yield torch.device(device)
+            finally:
+                self.state["device"] = previous
+
+        self.package.cuda_device_guard = cuda_guard
+        self.package.multigpu_runtime_device_guard = runtime_guard
+        self.package._aimdo_device_ready = lambda device: str(device) == "cuda:0"
+
+        devices: Any = ModuleType("mgpu_regression.device_utils")
+        devices.get_device_list = lambda: ["cpu", "cuda:0", "cuda:1"]
+        devices.is_accelerator_available = lambda: True
+        devices.soft_empty_cache_multigpu = lambda *_a, **_kw: None
+
+        distorch: Any = ModuleType("mgpu_regression.distorch_2")
+        self.registration = Mock()
+        distorch.register_patched_safetensor_modelpatcher = self.registration
+        distorch.analyze_safetensor_loading = Mock()
+        distorch.calculate_safetensor_vvram_allocation = Mock()
+
+        distributed_memory: Any = ModuleType("mgpu_regression.distributed_memory")
+        self.scope_calls: list[Any] = []
+
+        @contextmanager
+        def allocation_scope(patcher):
+            self.scope_calls.append(patcher)
+            yield
+
+        distributed_memory.allocation_scope = allocation_scope
+
+        deep_guard: Any = ModuleType("mgpu_regression.clip_dynamic_load_list_guard")
+        deep_guard.bind_deep_graph = Mock()
+
+        patcher_ext: Any = ModuleType("comfy.patcher_extension")
+        patcher_ext.WrappersMP = SimpleNamespace(OUTER_SAMPLE="outer_sample")
+        patcher_ext.CallbacksMP = SimpleNamespace(ON_LOAD="on_load", ON_CLONE="on_clone")
+
+        comfy: Any = ModuleType("comfy")
+        comfy.model_patcher = SimpleNamespace(CoreModelPatcher=object(), ModelPatcher=object())
+        comfy.model_management = SimpleNamespace(
+            current_loaded_models=[],
+            get_torch_device=lambda: torch.device("cuda:0"),
+        )
+        comfy.patcher_extension = patcher_ext
+
+        self.modules = patch.dict(
+            sys.modules,
+            {
+                "mgpu_regression": self.package,
+                "mgpu_regression.device_utils": devices,
+                "mgpu_regression.distorch_2": distorch,
+                "mgpu_regression.distributed_memory": distributed_memory,
+                "mgpu_regression.clip_dynamic_load_list_guard": deep_guard,
+                "comfy": comfy,
+                "comfy.model_patcher": comfy.model_patcher,
+                "comfy.model_management": comfy.model_management,
+                "comfy.patcher_extension": patcher_ext,
+            },
+        )
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+        self.compatibility: Any = load_module("compatibility")
+        self.guard_module: Any = load_module("clip_runtime_device_guard")
+        self.wrappers: Any = load_module("wrappers")
+
+    def test_v3_sync_and_async_providers_expose_v1_schemas_and_unpack_node_output(self):
+        calls: list[tuple[str, bool]] = []
+
+        class SyncV3(_FakeV3Base):
+            @classmethod
+            def execute(cls, model_name: str, disable_dynamic: bool = False):
+                _ = cls
+                calls.append((model_name, disable_dynamic))
+                return SimpleNamespace(args=(SimpleNamespace(model=SimpleNamespace()),))
+
+            @classmethod
+            def EXECUTE_NORMALIZED(cls, *args, **kwargs):
+                return cls.execute(*args, **kwargs)
+
+        std_cls = self.wrappers.override_class(SyncV3)
+        dt2_cls = self.wrappers.override_class_with_distorch_safetensor_v2(SyncV3)
+        self.assertFalse(issubclass(std_cls, _FakeV3Base))
+        self.assertFalse(issubclass(dt2_cls, _FakeV3Base))
+        self.assertEqual(std_cls.RETURN_TYPES, ("SPECIALTY_MODEL",))
+        self.assertEqual(std_cls.RETURN_NAMES, ("specialty",))
+        self.assertEqual(std_cls.OUTPUT_TOOLTIPS, ("Loaded specialty model",))
+        self.assertEqual(std_cls.DESCRIPTION, "V3 specialty loader")
+        self.assertTrue(std_cls.EXPERIMENTAL)
+        self.assertEqual(std_cls.SEARCH_ALIASES, ["specialty", "v3"])
+        self.assertEqual(dt2_cls.TITLE, "Load Specialty Model (DisTorch2)")
+
+        # Dynamic folder_paths refresh must reflect updated provider OPTIONS without re-wrapping.
+        SyncV3.OPTIONS = ("alpha.safetensors", "beta.safetensors")
+        self.assertEqual(
+            std_cls.INPUT_TYPES()["required"]["model_name"][0],
+            ["alpha.safetensors", "beta.safetensors"],
+        )
+        self.assertIn("device", std_cls.INPUT_TYPES()["optional"])
+        self.assertIn("compute_device", dt2_cls.INPUT_TYPES()["optional"])
+
+        (std_out,) = std_cls().override(model_name="alpha.safetensors", device="cuda:1")
+        self.assertIsNotNone(std_out.model)
+        (dt2_out,) = dt2_cls().override(
+            model_name="beta.safetensors", compute_device="cuda:0", virtual_vram_gb=2.0
+        )
+        self.assertEqual(calls, [("alpha.safetensors", False), ("beta.safetensors", True)])
+        self.assertIn("cuda:0;2.0;cpu", dt2_out._distorch_v2_meta["full_allocation"])
+
+        class AsyncV3(_FakeV3Base):
+            FUNCTION = "EXECUTE_NORMALIZED_ASYNC"
+
+            @classmethod
+            async def execute(cls, model_name: str):
+                _ = cls
+                self.assertEqual(self.state["device"], "cuda:1")
+                await asyncio.sleep(0)
+                self.assertEqual(self.state["device"], "cuda:1")
+                return SimpleNamespace(args=((model_name, "loaded"),))
+
+            @classmethod
+            async def EXECUTE_NORMALIZED_ASYNC(cls, *args, **kwargs):
+                return await cls.execute(*args, **kwargs)
+
+        async_node = self.wrappers.override_class(AsyncV3)()
+        self.assertTrue(inspect.iscoroutinefunction(async_node.override))
+        result = asyncio.run(async_node.override(model_name="alpha.safetensors", device="cuda:1"))
+        self.assertEqual(result, (("alpha.safetensors", "loaded"),))
+        self.assertEqual(self.state["device"], "cuda:0")
+
+    def test_required_device_input_is_replaced_in_place_without_optional_duplicate(self):
+        received: list[dict[str, Any]] = []
+
+        class LTXAVLike(_FakeV3Base):
+            RETURN_TYPES = ["CLIP"]
+            RETURN_NAMES = ["CLIP"]
+
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {
+                    "required": {
+                        "text_encoder": (["gemma.safetensors"],),
+                        "ckpt_name": (["ltx.safetensors"],),
+                        "device": (["default", "cpu"],),
+                    }
+                }
+
+            @classmethod
+            def execute(cls, text_encoder, ckpt_name, device="default"):
+                _ = cls
+                received.append(
+                    {
+                        "text_encoder": text_encoder,
+                        "ckpt_name": ckpt_name,
+                        "device": device,
+                        "selected": self.state["text_encoder_device"],
+                    }
+                )
+                return SimpleNamespace(args=(SimpleNamespace(model=SimpleNamespace()),))
+
+            @classmethod
+            def EXECUTE_NORMALIZED(cls, *args, **kwargs):
+                return cls.execute(*args, **kwargs)
+
+        for factory in (
+            self.wrappers.override_class_clip,
+            self.wrappers.override_class_with_distorch_safetensor_v2_clip,
+        ):
+            wrapped = factory(LTXAVLike)
+            schema = wrapped.INPUT_TYPES()
+            self.assertEqual(
+                list(schema["required"].keys()), ["text_encoder", "ckpt_name", "device"]
+            )
+            self.assertEqual(schema["required"]["device"][0], ["cpu", "cuda:0", "cuda:1"])
+            self.assertNotIn("device", schema.get("optional", {}))
+            wrapped().override(
+                text_encoder="gemma.safetensors",
+                ckpt_name="ltx.safetensors",
+                device="cuda:1",
+            )
+        self.assertEqual(len(received), 2)
+        for call_info in received:
+            self.assertEqual(call_info["device"], "default")
+            self.assertEqual(call_info["selected"], "cuda:1")
+
+    def test_pristine_specialty_patchers_convert_to_static_and_retarget_cleanly(self):
+        class ReadOnlyDescriptor:
+            def __init__(self, model, patcher):
+                self._model = model
+                self.patcher = patcher
+                self.load_device = patcher.load_device
+                self.dtype = torch.bfloat16
+
+            @property
+            def model(self):
+                return self._model
+
+            def infer(self, x):
+                return x
+
+        class InterpNet(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.conv = torch.nn.Linear(2, 2).to(torch.float16)
+
+            def extract_features(self, x):
+                return self.conv(x)
+
+        raw_model = SimpleNamespace()
+
+        def make_dynamic_patcher(inner=raw_model):
+            static_clone = SimpleNamespace(
+                model=inner,
+                load_device=torch.device("cuda:0"),
+                offload_device=torch.device("cpu"),
+                is_dynamic=lambda: False,
+                add_callback_with_key=Mock(),
+                get_wrappers=Mock(return_value=()),
+                add_wrapper_with_key=Mock(),
+            )
+            registered_devices: list[torch.device] = []
+            patcher = SimpleNamespace(
+                model=inner,
+                load_device=torch.device("cuda:0"),
+                offload_device=torch.device("cpu"),
+                cached_patcher_init=None,
+                patches={},
+                loaded_size=Mock(return_value=0),
+                is_dynamic=lambda: True,
+                get_clone_model_override=Mock(return_value=(inner, ({}, {}, {}, set()))),
+                clone=Mock(return_value=static_clone),
+                get_non_dynamic_delegate=Mock(side_effect=AssertionError("unexpected reload")),
+                deepclone_multigpu=Mock(side_effect=AssertionError("unexpected deepclone")),
+                register_load_device=lambda dev: registered_devices.append(dev),
+                add_callback_with_key=Mock(),
+                get_wrappers=Mock(return_value=()),
+                add_wrapper_with_key=Mock(),
+                registered_devices=registered_devices,
+            )
+            return patcher, static_clone
+
+        # Read-only .model wrapper retargeted to CPU updates .patcher, .load_device and .dtype.
+        dyn_patcher, static_clone = make_dynamic_patcher()
+        descriptor = ReadOnlyDescriptor(raw_model, dyn_patcher)
+        routed = self.guard_module.route_output(descriptor, "cpu")
+        self.assertIs(routed.patcher, static_clone)
+        self.assertEqual(routed.load_device, torch.device("cpu"))
+        self.assertEqual(routed.patcher.load_device, torch.device("cpu"))
+        self.assertEqual(routed.dtype, torch.float32)
+
+        # Secondary GPU without AIMDO converts pristine dynamic patcher and retargets without deepclone_multigpu.
+        dyn_gpu, static_gpu = make_dynamic_patcher()
+        routed_gpu = self.guard_module.route_output(dyn_gpu, "cuda:1")
+        self.assertIs(routed_gpu, static_gpu)
+        self.assertEqual(routed_gpu.load_device, torch.device("cuda:1"))
+
+        # Secondary GPU with AIMDO ready registers load_device in place on pristine dynamic patcher.
+        with patch.object(self.package, "_aimdo_device_ready", return_value=True):
+            dyn_aimdo, _ = make_dynamic_patcher()
+            routed_aimdo = self.guard_module.route_output(dyn_aimdo, "cuda:1")
+            self.assertIs(routed_aimdo, dyn_aimdo)
+            self.assertEqual(routed_aimdo.load_device, torch.device("cuda:1"))
+            self.assertEqual(dyn_aimdo.registered_devices, [torch.device("cuda:1")])
+
+        # Frame interpolation fp16 pure-torch.nn model promotes to fp32 when retargeted to CPU.
+        interp_net = InterpNet()
+        interp_patcher = SimpleNamespace(
+            model=interp_net,
+            load_device=torch.device("cuda:0"),
+            offload_device=torch.device("cpu"),
+            is_dynamic=lambda: False,
+            model_dtype=lambda: next(interp_net.parameters()).dtype,
+            add_callback_with_key=Mock(),
+        )
+        self.guard_module.route_output(interp_patcher, "cpu")
+        self.assertEqual(interp_net.conv.weight.dtype, torch.float32)
+
+    def test_extended_codec_guard_wraps_specialty_methods_and_clones(self):
+        observed: list[tuple[str, str]] = []
+
+        class AudioAndMoGe:
+            def __init__(self):
+                self.patcher = SimpleNamespace(load_device="cuda:1")
+
+            def encode_audio(self, waveform, sample_rate):
+                observed.append(("encode_audio", self.current()))
+                return waveform, sample_rate
+
+            def resample_latent(self, latent):
+                observed.append(("resample_latent", self.current()))
+                return latent
+
+            def infer(self, image):
+                observed.append(("infer", self.current()))
+                return {"depth": image}
+
+            def current(self):
+                return self.patcher_state()
+
+            def patcher_state(self):
+                return self_test.state["device"]
+
+            def clone(self):
+                cloned = AudioAndMoGe()
+                cloned.patcher = SimpleNamespace(load_device="cpu")
+                return cloned
+
+        self_test = self
+        codec = AudioAndMoGe()
+        self.guard_module._guard_codec(
+            codec,
+            self.package.multigpu_runtime_device_guard,
+            sys.modules["mgpu_regression.distributed_memory"].allocation_scope,
+        )
+        codec.encode_audio("wav", 16000)
+        codec.resample_latent("lat")
+        codec.infer("img")
+        cloned = codec.clone()
+        cloned.infer("img2")
+        self.assertEqual(
+            observed,
+            [
+                ("encode_audio", "cuda:1"),
+                ("resample_latent", "cuda:1"),
+                ("infer", "cuda:1"),
+                ("infer", "cpu"),
+            ],
+        )
+        self.assertEqual(len(self.scope_calls), 4)
+        self.assertEqual(self.state["device"], "cuda:0")
+
+    def test_direct_model_routing_preserves_mutable_state_and_cpu_metadata(self):
+        # Use a lightweight Tensor subclass with a virtual device tag so two-device
+        # translation is tested deterministically even on CPU-only CI runners.
+        class _TaggedTensor(torch.Tensor):
+            _vdev: torch.device = torch.device("cpu")
+
+            @staticmethod
+            def make(shape, vdev: str, dtype: torch.dtype = torch.float32):
+                base = torch.zeros(shape, dtype=dtype)
+                inst = base.as_subclass(_TaggedTensor)
+                inst._vdev = torch.device(vdev)
+                return inst
+
+            @property
+            def device(self):  # type: ignore[override]
+                return self._vdev
+
+            def to(self, *args, **kwargs):  # type: ignore[override]
+                target = args[0] if args else kwargs.get("device", self._vdev)
+                moved = torch.Tensor.clone(self).as_subclass(_TaggedTensor)
+                moved._vdev = torch.device(target)
+                return moved
+
+        mm = sys.modules["comfy.model_management"]
+        caller = torch.device("cuda:0")
+        worker = torch.device("cuda:1")
+
+        class FakeRaft(torch.nn.Module):
+            def forward(self, x1, x2, state):
+                assert x1.device == worker
+                assert x2.device == worker
+                state["steps"] = state.get("steps", 0) + 1
+                state["prev"] = _TaggedTensor.make((1,), "cuda:1")
+                return (_TaggedTensor.make((2, 4, 4), "cuda:1"),)
+
+        raft = FakeRaft()
+        callbacks: dict[tuple[str, str], Any] = {}
+        raft_patcher = SimpleNamespace(
+            model=raft,
+            load_device=worker,
+            offload_device=torch.device("cpu"),
+            is_dynamic=lambda: False,
+            get_callbacks=lambda kind, key: (
+                [callbacks[(kind, key)]] if (kind, key) in callbacks else []
+            ),
+            add_callback_with_key=lambda kind, key, fn: callbacks.__setitem__((kind, key), fn),
+            get_wrappers=lambda *_a: (),
+            add_wrapper_with_key=lambda *_a: None,
+        )
+        with patch.object(mm, "get_torch_device", return_value=caller):
+            self.guard_module.route_output(raft_patcher, "cuda:1", direct_model=True)
+            recurrent_state: dict[str, Any] = {}
+            x_caller = _TaggedTensor.make((1, 3, 4, 4), "cuda:0")
+            (flow1,) = raft(x_caller, x_caller, recurrent_state)
+            (flow2,) = raft(x_caller, x_caller, recurrent_state)
+            self.assertEqual(flow1.device, caller)
+            self.assertEqual(flow2.device, caller)
+            self.assertEqual(recurrent_state["steps"], 2)
+            self.assertEqual(recurrent_state["prev"].device, worker)
+
+        # Test SAM3DBody-like run_inference(img_per_crop_cpu, batch_caller_dict) + ON_LOAD clone switch.
+        seen_devices: list[tuple[str, str, str]] = []
+
+        class FakeSAM3D(torch.nn.Module):
+            def run_inference(self, crops, batch, *, inference_type="body"):
+                _ = inference_type
+                seen_devices.append(
+                    (str(crops[0].device), str(batch["img"].device), self_test.state["device"])
+                )
+                return {
+                    "mhr": {
+                        "keypoints": _TaggedTensor.make((1, 3), str(batch["img"].device)),
+                    }
+                }
+
+        self_test = self
+        sam = FakeSAM3D()
+        sam_callbacks: dict[tuple[str, str], Any] = {}
+        sam_patcher = SimpleNamespace(
+            model=sam,
+            load_device=worker,
+            offload_device=torch.device("cpu"),
+            is_dynamic=lambda: False,
+            get_callbacks=lambda kind, key: (
+                [sam_callbacks[(kind, key)]] if (kind, key) in sam_callbacks else []
+            ),
+            add_callback_with_key=lambda kind, key, fn: sam_callbacks.__setitem__((kind, key), fn),
+            get_wrappers=lambda *_a: (),
+            add_wrapper_with_key=lambda *_a: None,
+        )
+        with patch.object(mm, "get_torch_device", return_value=caller):
+            self.guard_module.route_output(sam_patcher, "cuda:1", direct_model=True)
+            cpu_crops = [_TaggedTensor.make((8, 8, 3), "cpu", dtype=torch.uint8)]
+            caller_batch = {"img": _TaggedTensor.make((1, 3, 8, 8), "cuda:0")}
+            pose = sam.run_inference(cpu_crops, caller_batch, inference_type="body")
+            self.assertEqual(pose["mhr"]["keypoints"].device, caller)
+            # Simulate loading a cloned patcher on cuda:0: ON_LOAD switches active patcher.
+            cloned_patcher = SimpleNamespace(load_device=caller)
+            sam_callbacks[("on_load", "multigpu.direct_model")](cloned_patcher)
+            pose_caller = sam.run_inference(cpu_crops, caller_batch, inference_type="body")
+            self.assertEqual(pose_caller["mhr"]["keypoints"].device, caller)
+        self.assertEqual(
+            seen_devices,
+            [("cpu", "cuda:1", "cuda:1"), ("cpu", "cuda:0", "cuda:0")],
+        )
+
+        # Test DA3-like BaseModel.diffusion_model.forward routing.
+        class FakeDA3Net(torch.nn.Module):
+            def forward(self, x):
+                return {"depth": _TaggedTensor.make((x.shape[0], 4, 4), str(x.device))}
+
+        da3_base = SimpleNamespace(diffusion_model=FakeDA3Net())
+        da3_patcher = SimpleNamespace(
+            model=da3_base,
+            load_device=worker,
+            offload_device=torch.device("cpu"),
+            is_dynamic=lambda: False,
+            get_callbacks=lambda *_args: [],
+            add_callback_with_key=Mock(),
+            get_wrappers=lambda *_a: (),
+            add_wrapper_with_key=lambda *_a: None,
+        )
+        with patch.object(mm, "get_torch_device", return_value=caller):
+            self.guard_module.route_output(da3_patcher, "cuda:1", direct_model=True)
+            out = da3_base.diffusion_model(_TaggedTensor.make((1, 3, 4, 4), "cuda:0"))
+            self.assertEqual(out["depth"].device, caller)
+
+    def test_optional_p4_registration_covers_all_twenty_two_nodes(self):
+        base_loaders = [
+            "UNETLoader",
+            "VAELoader",
+            "CLIPLoader",
+            "DualCLIPLoader",
+            "TripleCLIPLoader",
+            "QuadrupleCLIPLoader",
+            "CLIPVisionLoader",
+            "CheckpointLoaderSimple",
+            "ControlNetLoader",
+            "DiffusersLoader",
+            "DiffControlNetLoader",
+            "ImageOnlyCheckpointLoader",
+            "unCLIPCheckpointLoader",
+        ]
+        p4_paired = [
+            "LTXAVTextEncoderLoader",
+            "LTXVAudioVAELoader",
+            "AudioEncoderLoader",
+            "ModelPatchLoader",
+            "LatentUpscaleModelLoader",
+            "OpticalFlowLoader",
+            "LoadDA3Model",
+            "LoadMoGeModel",
+            "LoadBackgroundRemovalModel",
+            "SAM3DBody_Loader",
+        ]
+        p4_standard_only = [
+            "UpscaleModelLoader",
+            "FrameInterpolationModelLoader",
+        ]
+        global_mappings = {}
+        for name in [*base_loaders, *p4_paired, *p4_standard_only]:
+            global_mappings[name] = type(
+                name,
+                (_FakeV3Base,),
+                {
+                    "execute": classmethod(lambda cls, **kw: SimpleNamespace(args=(kw,))),
+                    "EXECUTE_NORMALIZED": classmethod(
+                        lambda cls, *a, **kw: getattr(cls, "execute")(*a, **kw)
+                    ),
+                },
+            )
+        folder = ModuleType("folder_paths")
+        setattr(folder, "get_folder_paths", lambda _kind: [])
+        setattr(folder, "get_filename_list", lambda _kind: [])
+        nodes_mod: Any = ModuleType("nodes")
+        nodes_mod.NODE_CLASS_MAPPINGS = global_mappings
+        memory_mgmt = ModuleType("comfy.memory_management")
+        setattr(memory_mgmt, "aimdo_enabled", False)
+        comfy_sd = ModuleType("comfy.sd")
+        comfy_pkg: Any = sys.modules["comfy"]
+        comfy_mm: Any = sys.modules["comfy.model_management"]
+        comfy_pkg.memory_management = memory_mgmt
+        comfy_pkg.sd = comfy_sd
+        comfy_mm.text_encoder_device = lambda: torch.device("cpu")
+        comfy_mm.unet_offload_device = lambda: torch.device("cpu")
+        comfy_mm.soft_empty_cache = lambda *_a, **_kw: None
+        with patch.dict(
+            sys.modules,
+            {
+                "nodes": nodes_mod,
+                "folder_paths": folder,
+                "server": ModuleType("server"),
+                "comfy.memory_management": memory_mgmt,
+                "comfy.sd": comfy_sd,
+            },
+        ):
+            with patch.object(nullcontext, "__enter__", return_value=None):
+                entry = load_module("__init__")
+
+        registered = entry.NODE_CLASS_MAPPINGS
+        for name in p4_paired:
+            self.assertIn(name + "MultiGPU", registered)
+            self.assertIn(name + "DisTorch2MultiGPU", registered)
+        for name in p4_standard_only:
+            self.assertIn(name + "MultiGPU", registered)
+            self.assertNotIn(name + "DisTorch2MultiGPU", registered)

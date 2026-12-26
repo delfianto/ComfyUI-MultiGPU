@@ -6,6 +6,7 @@ All node override/wrapper generation functions consolidated in one location
 import hashlib
 import inspect
 from contextlib import contextmanager, nullcontext
+from typing import Any
 
 from .compatibility import fixed_allocation, static_output
 from .device_utils import get_device_list
@@ -13,15 +14,95 @@ from .loader_execution import adapt_loader_execution
 from .lora_policy import lora_mode_input, resolve_mode
 
 
+def _unpack_v3_output(result):
+    args = getattr(result, "args", None)
+    return tuple(args) if args is not None else result
+
+
+def _normalize_provider(cls: Any) -> Any:
+    """Adapt ComfyUI V3 io.ComfyNode providers to a V1 base class so custom inputs register."""
+    if not (
+        callable(getattr(cls, "EXECUTE_NORMALIZED", None))
+        or callable(getattr(cls, "EXECUTE_NORMALIZED_ASYNC", None))
+    ):
+        return cls
+
+    schema = cls.GET_SCHEMA() if callable(getattr(cls, "GET_SCHEMA", None)) else None
+    is_async = getattr(cls, "FUNCTION", "") == "EXECUTE_NORMALIZED_ASYNC" or (
+        inspect.iscoroutinefunction(getattr(cls, "execute", None))
+    )
+    if is_async:
+
+        async def _execute_v3_async(self, *args, **kwargs):
+            _ = self
+            return _unpack_v3_output(await cls.EXECUTE_NORMALIZED_ASYNC(*args, **kwargs))
+
+        execute_fn: Any = _execute_v3_async
+    else:
+
+        def _execute_v3_sync(self, *args, **kwargs):
+            _ = self
+            return _unpack_v3_output(cls.EXECUTE_NORMALIZED(*args, **kwargs))
+
+        execute_fn = _execute_v3_sync
+
+    execute_method = getattr(cls, "execute", None)
+    if callable(execute_method):
+        try:
+            sig = inspect.signature(execute_method)
+            execute_fn.__signature__ = sig.replace(
+                parameters=[
+                    inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+                    *sig.parameters.values(),
+                ]
+            )
+        except (TypeError, ValueError):
+            pass
+
+    attrs: dict[str, object] = {
+        "__module__": cls.__module__,
+        "INPUT_TYPES": classmethod(lambda _node_cls: cls.INPUT_TYPES()),
+        "RETURN_TYPES": tuple(getattr(cls, "RETURN_TYPES", ())),
+        "FUNCTION": "_execute_v3",
+        "_execute_v3": execute_fn,
+        "TITLE": (getattr(schema, "display_name", None) if schema is not None else None)
+        or getattr(cls, "TITLE", cls.__name__),
+    }
+    return_names = getattr(cls, "RETURN_NAMES", None)
+    if return_names:
+        attrs["RETURN_NAMES"] = tuple(return_names)
+    output_is_list = getattr(cls, "OUTPUT_IS_LIST", None)
+    if output_is_list:
+        attrs["OUTPUT_IS_LIST"] = tuple(output_is_list)
+    output_tooltips = getattr(cls, "OUTPUT_TOOLTIPS", None)
+    if output_tooltips and any(t is not None for t in output_tooltips):
+        attrs["OUTPUT_TOOLTIPS"] = tuple(t or "" for t in output_tooltips)
+    description = getattr(cls, "DESCRIPTION", None)
+    if description:
+        attrs["DESCRIPTION"] = description
+    for flag in ("EXPERIMENTAL", "DEPRECATED", "DEV_ONLY", "INPUT_IS_LIST", "NOT_IDEMPOTENT"):
+        if getattr(cls, flag, False):
+            attrs[flag] = True
+    search_aliases = getattr(schema, "search_aliases", None) if schema is not None else None
+    if search_aliases:
+        attrs["SEARCH_ALIASES"] = list(search_aliases)
+    return type(f"{cls.__name__}V1Provider", (), attrs)
+
+
 def _device_inputs(cls, name="device"):
     """Copy only the maps we modify. Provider metadata can be noncopyable."""
     inputs = cls.INPUT_TYPES().copy()
     devices = get_device_list()
-    inputs["optional"] = inputs.get("optional", {}).copy()
-    inputs["optional"][name] = (
+    spec = (
         devices,
         {"default": devices[1] if len(devices) > 1 else devices[0]},
     )
+    if name in inputs.get("required", {}):
+        inputs["required"] = inputs["required"].copy()
+        inputs["required"][name] = spec
+    else:
+        inputs["optional"] = inputs.get("optional", {}).copy()
+        inputs["optional"][name] = spec
     return inputs, devices
 
 
@@ -62,6 +143,7 @@ def _register_split(outputs, allocation, *, legacy=False, **settings):
 
 def _split_inputs(cls, *, legacy=False, device_name="compute_device"):
     inputs, devices = _device_inputs(cls, device_name)
+    inputs["optional"] = inputs.get("optional", {}).copy()
     optional = inputs["optional"]
     optional["virtual_vram_gb"] = (
         "FLOAT",
@@ -75,7 +157,10 @@ def _split_inputs(cls, *, legacy=False, device_name="compute_device"):
     return inputs
 
 
-def _create_distorch_safetensor_v2_override(cls, *, encoder=False, default_device_kwarg=False):
+def _create_distorch_safetensor_v2_override(
+    cls, *, encoder=False, default_device_kwarg=False, direct_model=False
+):
+    cls = _normalize_provider(cls)
     device_param_name = "device" if encoder else "compute_device"
     eject_models_default = not encoder
     try:
@@ -154,13 +239,13 @@ def _create_distorch_safetensor_v2_override(cls, *, encoder=False, default_devic
                 return _register_split(out, allocation, eject_models=eject_models, lora_mode=mode)
 
     NodeOverrideDisTorchSafetensorV2.override = adapt_loader_execution(
-        cls, NodeOverrideDisTorchSafetensorV2.override
+        cls, NodeOverrideDisTorchSafetensorV2.override, direct_model=direct_model
     )
     return NodeOverrideDisTorchSafetensorV2
 
 
-def override_class_with_distorch_safetensor_v2(cls):
-    return _create_distorch_safetensor_v2_override(cls)
+def override_class_with_distorch_safetensor_v2(cls, *, direct_model=False):
+    return _create_distorch_safetensor_v2_override(cls, direct_model=direct_model)
 
 
 def override_class_with_distorch_safetensor_v2_clip(cls):
@@ -173,6 +258,7 @@ def override_class_with_distorch_safetensor_v2_clip_no_device(cls):
 
 def _legacy_split(cls, *, encoder=False):
     """Keep the original widgets and expert allocation syntax for saved graphs."""
+    cls = _normalize_provider(cls)
 
     selected = _device_scope(encoder=encoder)
 
@@ -228,6 +314,7 @@ override_class_with_distorch = override_class_with_distorch_gguf
 
 def override_class_with_distorch_gguf_v2(cls):
     """Keep GGUF provider patchers and the original four placement widgets."""
+    cls = _normalize_provider(cls)
 
     selected = _device_scope()
 
@@ -262,9 +349,10 @@ def override_class_with_distorch_gguf_v2(cls):
     return NodeOverrideDisTorchGGUFv2
 
 
-def _standard_loader(cls, *, encoder=False, default_device_kwarg=False):
+def _standard_loader(cls, *, encoder=False, default_device_kwarg=False, direct_model=False):
     from . import cuda_device_guard
 
+    cls = _normalize_provider(cls)
     selected = _device_scope(encoder=encoder)
 
     class NodeOverride(cls):
@@ -288,12 +376,14 @@ def _standard_loader(cls, *, encoder=False, default_device_kwarg=False):
                 with guard:
                     return (yield getattr(super(), cls.FUNCTION), args, kwargs)
 
-    NodeOverride.override = adapt_loader_execution(cls, NodeOverride.override)
+    NodeOverride.override = adapt_loader_execution(
+        cls, NodeOverride.override, direct_model=direct_model
+    )
     return NodeOverride
 
 
-def override_class(cls):
-    return _standard_loader(cls)
+def override_class(cls, *, direct_model=False):
+    return _standard_loader(cls, direct_model=direct_model)
 
 
 def override_class_clip(cls):
@@ -312,6 +402,7 @@ def override_class_offload(cls, *, text_encoder=False):
         set_current_unet_offload_device,
     )
 
+    cls = _normalize_provider(cls)
     selected = _device_scope()
     select_encoder = _device_scope(encoder=True) if text_encoder else None
 

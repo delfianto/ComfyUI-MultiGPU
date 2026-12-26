@@ -89,7 +89,7 @@ class _ScopedAwaitable:
                 _restore(ambient)
 
 
-def adapt_loader_execution(provider, scoped_loader) -> Callable[..., Any]:
+def adapt_loader_execution(provider, scoped_loader, *, direct_model=False) -> Callable[..., Any]:
     """Keep synchronous providers synchronous; await async providers before output handling."""
 
     from . import cuda_device_guard
@@ -108,10 +108,12 @@ def adapt_loader_execution(provider, scoped_loader) -> Callable[..., Any]:
                 if callable(getattr(patcher, "add_callback_with_key", None)):
                     from .clip_runtime_device_guard import route_output
 
+                    routed_options = {"direct_model": True} if direct_model and index == 0 else {}
                     routed_value = route_output(
                         value,
                         target if index == 0 else None,
                         kwargs.get("offload_device") if index == 0 else None,
+                        **routed_options,
                     )
                     if routed_value is not value:
                         out = list(out)

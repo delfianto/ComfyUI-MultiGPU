@@ -59,6 +59,30 @@ def main():
     )
     parser.add_argument("--vision", type=Path, help="CLIP Vision H weights for embedding parity")
     parser.add_argument(
+        "--upscale-model",
+        type=Path,
+        help="Spandrel upscale model for UpscaleModelLoaderMultiGPU GPU/CPU parity",
+    )
+    parser.add_argument(
+        "--model-patch",
+        type=Path,
+        help="Model patch weights (e.g. SUPIR) for ModelPatchLoader dynamic and CPU donor splits",
+    )
+    parser.add_argument(
+        "--clip-probe",
+        action="append",
+        default=[],
+        metavar="TYPE:PATH",
+        help="Modern CLIP family probe as TYPE:PATH (repeatable)",
+    )
+    parser.add_argument(
+        "--unet-probe",
+        type=Path,
+        action="append",
+        default=[],
+        help="Modern quantized/safetensor diffusion model for dynamic and donor layer parity",
+    )
+    parser.add_argument(
         "--stress-cycles",
         type=int,
         default=0,
@@ -75,7 +99,17 @@ def main():
         parser.error("--h3-loras requires --h3-unet")
     if args.aimdo and not args.cpu_donor:
         parser.error("--aimdo requires --cpu-donor")
-    if (args.h3_audio or args.h3_unet or args.checkpoint or args.vision) and not args.aimdo:
+    has_model_checks = bool(
+        args.h3_audio
+        or args.h3_unet
+        or args.checkpoint
+        or args.vision
+        or args.upscale_model
+        or args.model_patch
+        or args.clip_probe
+        or args.unet_probe
+    )
+    if has_model_checks and not args.aimdo:
         parser.error("Model checks require --aimdo and --cpu-donor")
     donor = "cuda:1" if args.dual_gpu else "cpu" if args.cpu_donor else None
     if donor:
@@ -189,8 +223,10 @@ def main():
         assert schema["required"], name
         assert callable(getattr(node, node.FUNCTION)), name
     # Compare live schemas instead of maintaining another family allow-list.
+    from comfy_api.latest._io import _ComfyNodeInternal
+
     registry = nodes.NODE_CLASS_MAPPINGS
-    for name in (
+    paired_loaders = (
         "UNETLoader",
         "CLIPLoader",
         "DualCLIPLoader",
@@ -201,20 +237,49 @@ def main():
         "CheckpointLoaderSimple",
         "ImageOnlyCheckpointLoader",
         "unCLIPCheckpointLoader",
-    ):
+        "ControlNetLoader",
+        "DiffusersLoader",
+        "DiffControlNetLoader",
+        "LTXAVTextEncoderLoader",
+        "LTXVAudioVAELoader",
+        "AudioEncoderLoader",
+        "ModelPatchLoader",
+        "LatentUpscaleModelLoader",
+        "OpticalFlowLoader",
+        "LoadDA3Model",
+        "LoadMoGeModel",
+        "LoadBackgroundRemovalModel",
+        "SAM3DBody_Loader",
+    )
+    for name in paired_loaders:
         if name not in registry:
             continue
         source = registry[name]
         schema = source.INPUT_TYPES()["required"]
         for suffix in ("MultiGPU", "DisTorch2MultiGPU"):
             wrapper = registry[name + suffix]
-            assert wrapper.RETURN_TYPES == source.RETURN_TYPES, name
-            inputs = wrapper.INPUT_TYPES()["required"]
+            assert not issubclass(wrapper, _ComfyNodeInternal), name + suffix
+            assert tuple(wrapper.RETURN_TYPES) == tuple(source.RETURN_TYPES), name
+            wrapper_inputs = wrapper.INPUT_TYPES()
+            inputs = wrapper_inputs["required"]
             assert inputs.keys() == schema.keys(), name
+            assert not (inputs.keys() & wrapper_inputs.get("optional", {}).keys()), name + suffix
             for field in ("type", "weight_dtype"):
                 if field in schema:
                     assert inputs[field][0] == schema[field][0], (name, field)
         print(f"Native schema matched both wrappers for {name}")
+    for name in ("UpscaleModelLoader", "FrameInterpolationModelLoader"):
+        if name not in registry:
+            continue
+        source = registry[name]
+        schema = source.INPUT_TYPES()["required"]
+        wrapper = registry[name + "MultiGPU"]
+        assert not issubclass(wrapper, _ComfyNodeInternal), name + "MultiGPU"
+        assert tuple(wrapper.RETURN_TYPES) == tuple(source.RETURN_TYPES), name
+        wrapper_inputs = wrapper.INPUT_TYPES()
+        assert wrapper_inputs["required"].keys() == schema.keys(), name
+        assert "device" in wrapper_inputs.get("optional", {}), name
+        print(f"Native schema matched standard wrapper for {name}")
     assert {
         "model_options",
         "te_model_options",
@@ -274,6 +339,7 @@ def main():
     mm.unload_all_models()
     for mode in ("merged", "runtime", "auto", "native"):
         check_lora_switches(mp, mm, register, mode)
+    check_synthetic_specialty(nodes, folder_paths, mm, donor=bool(donor))
     if donor:
         import comfy.ops
 
@@ -349,6 +415,14 @@ def main():
                 check_checkpoint(args.checkpoint, nodes, folder_paths, mm)
             if args.vision:
                 check_vision(args.vision, nodes, folder_paths, mm)
+            if args.upscale_model:
+                check_upscale_model(args.upscale_model, nodes, folder_paths, mm)
+            if args.model_patch:
+                check_model_patch(args.model_patch, nodes, folder_paths, mm)
+            for clip_spec in args.clip_probe:
+                check_clip_family(clip_spec, nodes, folder_paths, mm)
+            for unet_path in args.unet_probe:
+                check_modern_unet(unet_path, nodes, folder_paths, mm)
             if args.h3_audio:
                 check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
             if args.h3_unet:
@@ -706,6 +780,280 @@ def check_lora_stack(path, adapters, nodes, folder_paths, mm, mode=None):
         return [weakref.ref(obj) for obj in (base, first, stacked, base.model)]
     finally:
         mm.unload_all_models()
+
+
+def check_synthetic_specialty(nodes, folder_paths, mm, *, donor: bool):
+    """Exercise V3 specialty wrappers (OpticalFlow RAFT + FrameInterpolation IFNet) end-to-end."""
+    import comfy.ops
+    import safetensors.torch
+    import torch
+    from comfy.ldm.raft.model import RAFT
+    from comfy_extras.nodes_frame_interpolation import IFNet
+    from comfy_extras.nodes_void import RaftOpticalFlow
+
+    registry = nodes.NODE_CLASS_MAPPINGS
+    if "OpticalFlowLoaderMultiGPU" not in registry:
+        return
+
+    with tempfile.TemporaryDirectory(prefix="mgpu-specialty-") as tmp:
+        tmp_dir = Path(tmp)
+        raft_path = tmp_dir / "synthetic_raft.safetensors"
+        rife_path = tmp_dir / "synthetic_rife.safetensors"
+        with torch.inference_mode():
+            torch.manual_seed(7)
+            raft_sd = {
+                k: v.half().contiguous()
+                for k, v in RAFT(
+                    device="cpu", dtype=torch.float32, operations=comfy.ops.disable_weight_init
+                )
+                .to(torch.float32)
+                .state_dict()
+                .items()
+            }
+            # Initialize weights deterministically instead of uninitialized memory.
+            for tensor in raft_sd.values():
+                tensor.zero_()
+            safetensors.torch.save_file(raft_sd, str(raft_path))
+
+            ifnet = IFNet()
+            rife_sd = {k: v.half().contiguous() for k, v in ifnet.state_dict().items()}
+            for tensor in rife_sd.values():
+                tensor.zero_()
+            safetensors.torch.save_file(rife_sd, str(rife_path))
+
+            raft_name = register_weight(raft_path, "optical_flow", folder_paths)
+            rife_name = register_weight(rife_path, "frame_interpolation", folder_paths)
+
+            caller_device = mm.get_torch_device()
+            frames = torch.zeros(3, 128, 128, dtype=torch.uint8, device=caller_device)
+            targets = [("cuda:0", 0.0), ("cuda:0", 0.01), ("cpu", 0.0)] if donor else [("cpu", 0.0)]
+            opt_dt2 = registry["OpticalFlowLoaderDisTorch2MultiGPU"]()
+            for target_dev, budget in targets:
+                try:
+                    (opt_patcher,) = opt_dt2.override(
+                        model_name=raft_name,
+                        compute_device=target_dev,
+                        virtual_vram_gb=budget,
+                        donor_device="cpu",
+                        eject_models=False,
+                    )
+                    assert opt_patcher.load_device == torch.device(target_dev)
+                    mm.load_models_gpu([opt_patcher])
+                    flow_runner = RaftOpticalFlow(opt_patcher.model)
+                    flow_a = flow_runner(frames, frames)
+                    flow_b = flow_runner(frames, frames)
+                    assert flow_a.device == caller_device and flow_b.device == caller_device
+                    assert torch.isfinite(flow_a).all() and torch.isfinite(flow_b).all()
+                    assert flow_runner.state, "RAFT warm-start state must persist in-place"
+                finally:
+                    mm.unload_all_models()
+
+            interp_loader = registry["FrameInterpolationModelLoaderMultiGPU"]()
+            interp_run = registry["FrameInterpolate"]
+            clip_frames = torch.zeros(2, 64, 64, 3, dtype=torch.float32)
+            for target_dev in ("cuda:0", "cpu") if donor else ("cpu",):
+                try:
+                    (interp_patcher,) = interp_loader.override(
+                        model_name=rife_name, device=target_dev
+                    )
+                    assert interp_patcher.load_device == torch.device(target_dev)
+                    (interpolated,) = interp_run.EXECUTE_NORMALIZED(
+                        interp_patcher, clip_frames, 2
+                    ).args
+                    assert interpolated.shape == (3, 64, 64, 3)
+                    assert torch.isfinite(interpolated).all()
+                finally:
+                    mm.unload_all_models()
+    print("Synthetic RAFT optical flow and RIFE frame interpolation wrappers passed")
+
+
+def check_upscale_model(path, nodes, folder_paths, mm):
+    """Compare UpscaleModelLoaderMultiGPU execution across GPU and CPU placement."""
+    import torch
+
+    name = register_weight(path, "upscale_models", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["UpscaleModelLoaderMultiGPU"]()
+    upscaler = nodes.NODE_CLASS_MAPPINGS["ImageUpscaleWithModel"]
+    torch.manual_seed(42)
+    sample = torch.rand(1, 32, 32, 3)
+    outputs = {}
+    for device in ("cuda:0", "cpu"):
+        try:
+            (upscale_model,) = loader.override(model_name=name, device=device)
+            assert upscale_model.patcher.load_device == torch.device(device)
+            (scaled,) = upscaler.EXECUTE_NORMALIZED(upscale_model, sample).args
+            assert torch.isfinite(scaled).all()
+            outputs[device] = scaled.cpu().float()
+        finally:
+            mm.unload_all_models()
+    max_diff = (outputs["cuda:0"] - outputs["cpu"]).abs().max().item()
+    assert max_diff < 1e-2, f"Upscale GPU/CPU diff too high: {max_diff}"
+    print(
+        f"UpscaleModelLoaderMultiGPU GPU/CPU parity passed ({path.name}, max_diff={max_diff:.6f})"
+    )
+
+
+def check_model_patch(path, nodes, folder_paths, mm):
+    """Verify ModelPatchLoaderMultiGPU and DisTorch2 dynamic/CPU-donor placement."""
+    import torch
+
+    name = register_weight(path, "model_patches", folder_paths)
+    std_loader = nodes.NODE_CLASS_MAPPINGS["ModelPatchLoaderMultiGPU"]()
+    dt2_loader = nodes.NODE_CLASS_MAPPINGS["ModelPatchLoaderDisTorch2MultiGPU"]()
+    try:
+        (cpu_patch,) = std_loader.override(name=name, device="cpu")
+        assert cpu_patch.load_device == torch.device("cpu") and not cpu_patch.is_dynamic()
+        mm.unload_all_models()
+
+        (dyn_patch,) = dt2_loader.override(
+            name=name,
+            compute_device="cuda:0",
+            virtual_vram_gb=0.0,
+            donor_device="cpu",
+            eject_models=False,
+        )
+        assert dyn_patch.is_dynamic()
+        mm.load_models_gpu([dyn_patch])
+        assert dyn_patch.loaded_size() > 0
+        mm.unload_all_models()
+
+        (split_patch,) = dt2_loader.override(
+            name=name,
+            compute_device="cuda:0",
+            virtual_vram_gb=1.0,
+            donor_device="cpu",
+            eject_models=False,
+        )
+        assert not split_patch.is_dynamic()
+        mm.load_models_gpu([split_patch])
+        devices = {p.device.type for p in split_patch.model.parameters()}
+        assert devices == {"cuda", "cpu"}, devices
+        print(
+            f"ModelPatchLoader dynamic and 1.0 GiB CPU donor split passed "
+            f"({path.name}, compute_bytes={split_patch.loaded_size()})"
+        )
+    finally:
+        mm.unload_all_models()
+
+
+def check_clip_family(spec: str, nodes, folder_paths, mm):
+    """Test modern text encoder families across dynamic and fixed CPU donor placement."""
+    import gc
+
+    import torch
+
+    if ":" not in spec:
+        raise ValueError(f"--clip-probe expects TYPE:PATH, got {spec!r}")
+    clip_type, raw_path = spec.split(":", 1)
+    path = Path(raw_path)
+    name = register_weight(path, "text_encoders", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["CLIPLoaderDisTorch2MultiGPU"]()
+    reference = None
+    for budget in (0.0, 1.0):
+        try:
+            (clip,) = loader.override(
+                clip_name=name,
+                type=clip_type,
+                device="cuda:0",
+                virtual_vram_gb=budget,
+                donor_device="cpu",
+                eject_models=False,
+            )
+            assert clip.patcher.is_dynamic() == (budget == 0.0)
+            tokens = clip.tokenize("a ceramic teapot on a wooden table in warm morning sunlight")
+            scheduled = clip.encode_from_tokens_scheduled(tokens)
+            cond = scheduled[0][0].detach().cpu().float()
+            assert torch.isfinite(cond).all()
+            if budget > 0.0:
+                param_devices = {p.device.type for p in clip.cond_stage_model.parameters()}
+                assert "cuda" in param_devices and "cpu" in param_devices, param_devices
+            if reference is None:
+                reference = cond
+            else:
+                sim = torch.nn.functional.cosine_similarity(
+                    reference.flatten().unsqueeze(0), cond.flatten().unsqueeze(0)
+                ).item()
+                assert sim > 0.99, f"{clip_type} cosine similarity {sim} below 0.99"
+                print(
+                    f"CLIP family {clip_type} ({path.name}) dynamic vs 1.0 GiB donor passed "
+                    f"(shape={tuple(cond.shape)}, cos_sim={sim:.6f})"
+                )
+        finally:
+            mm.unload_all_models()
+            mm.reset_cast_buffers()
+            gc.collect()
+            mm.soft_empty_cache()
+
+
+def check_modern_unet(path: Path, nodes, folder_paths, mm):
+    """Test modern quantized/safetensor diffusion families across dynamic and CPU donor splits."""
+    import gc
+
+    import comfy.ops
+    import torch
+    from comfy_kitchen.tensor import QuantizedTensor
+
+    name = register_weight(path, "diffusion_models", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["UNETLoaderDisTorch2MultiGPU"]()
+    device = torch.device("cuda:0")
+    dynamic_outputs: dict[str, torch.Tensor] = {}
+    for budget, expert in ((0.0, "auto"), (1.0, "")):
+        try:
+            (model,) = loader.override(
+                unet_name=name,
+                weight_dtype="default",
+                compute_device="cuda:0",
+                donor_device="cpu",
+                virtual_vram_gb=budget,
+                expert_mode_allocations=expert,
+                eject_models=False,
+            )
+            assert model.is_dynamic() == (budget == 0.0)
+            mm.load_models_gpu([model], memory_required=2 * 1024**3)
+            candidates = [
+                (mod_name, mod)
+                for mod_name, mod in model.model.named_modules()
+                if (
+                    isinstance(getattr(mod, "weight", None), QuantizedTensor)
+                    or isinstance(mod, comfy.ops.manual_cast.Linear)
+                )
+                and getattr(mod, "weight", None) is not None
+                and mod.weight.ndim == 2
+            ]
+            assert candidates, f"No 2D linear layers found in {path.name}"
+            if budget == 0.0:
+                selected = [candidates[0], candidates[-1]]
+                for mod_name, mod in selected:
+                    x = torch.ones(1, mod.weight.shape[1], device=device, dtype=torch.bfloat16)
+                    out = mod(x).detach().cpu().float()
+                    assert torch.isfinite(out).all()
+                    dynamic_outputs[mod_name] = out
+            else:
+                by_dev = {}
+                for mod_name, mod in candidates:
+                    by_dev.setdefault(str(mod.weight.device), (mod_name, mod))
+                assert {"cuda:0", "cpu"} <= by_dev.keys(), (path.name, list(by_dev.keys()))
+                for dev_key in ("cuda:0", "cpu"):
+                    mod_name, mod = by_dev[dev_key]
+                    x = torch.ones(1, mod.weight.shape[1], device=device, dtype=torch.bfloat16)
+                    out = mod(x).detach().cpu().float()
+                    assert torch.isfinite(out).all()
+                    if mod_name in dynamic_outputs:
+                        torch.testing.assert_close(out, dynamic_outputs[mod_name])
+                for mod_name, expected in dynamic_outputs.items():
+                    mod = model.model.get_submodule(mod_name)
+                    x = torch.ones(1, mod.weight.shape[1], device=device, dtype=torch.bfloat16)
+                    out = mod(x).detach().cpu().float()
+                    torch.testing.assert_close(out, expected)
+                print(
+                    f"Modern UNET {path.name} dynamic and 1.0 GiB CPU donor parity passed "
+                    f"(compute_bytes={model.loaded_size()})"
+                )
+        finally:
+            mm.unload_all_models()
+            mm.reset_cast_buffers()
+            gc.collect()
+            mm.soft_empty_cache()
 
 
 if __name__ == "__main__":
