@@ -71,7 +71,7 @@ ComfyUI owns the scheduling loop for every loader, including fixed splits.
 The API audit checks that model loading, eviction, stream lookup, device
 selectors, sampling, dynamic traversal and codec methods retain their original
 identities after registration and after exercising fixed placement.
-All 64 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 65 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -202,6 +202,18 @@ python ci/check_core_api.py /path/to/ComfyUI --cpu-donor --aimdo \
 Add `--h3-loras /path/to/first.safetensors /path/to/second.safetensors`
 to test automatic loading, stacking and removal. Choose two adapters that
 modify at least one common packed linear layer. The probe uses strength 0.65.
+
+For repeated switching, also supply
+`--checkpoint /path/to/sd15.safetensors --stress-cycles 3`.
+Each cycle compares the checkpoint loaders, then loads H3 with Dynamic VRAM
+and again with a 12 GiB CPU split using `lora_mode=native`. Both runs check
+base, single, stacked and restored outputs on two packed layers. The audit
+checks for new registry entries after cleanup and uses weak references to
+detect retained H3 models and patchers. It reports PyTorch and device memory
+separately because the latter includes CUDA contexts and other processes.
+On the RTX 4080, three SD 1.5 and H3 cycles each peaked at 8581.7 MiB
+of PyTorch allocations. After each cycle PyTorch held 0 MiB allocated
+and reserved, and total device use was 783 MiB.
 
 With AIMDO 0.6.2, the audio VAE encoded and decoded 48,000 silent stereo
 samples in dynamic mode and with a 0.25 GiB CPU donor. The local audio

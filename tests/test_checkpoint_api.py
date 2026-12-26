@@ -93,6 +93,11 @@ class CheckpointAPITests(unittest.TestCase):
         self.assertEqual(self.core.call_count, 1)
         self.register.assert_called_once_with(self.clip.patcher)
 
+    def test_invalid_lora_mode_fails_before_reading_weights(self):
+        with self.assertRaisesRegex(ValueError, "Unknown LoRA mode"):
+            self.load(lora_mode="invalid")
+        self.core.assert_not_called()
+
     def test_fixed_metadata_is_component_local(self):
         self.load(
             unet_allocation="#cuda:0;4;cpu",
@@ -105,7 +110,8 @@ class CheckpointAPITests(unittest.TestCase):
         self.assertTrue(self.core.call_args.kwargs["disable_dynamic"])
         self.assertTrue(self.model._distorch_v2_meta["eject_models"])
         self.assertFalse(self.clip.patcher._distorch_v2_meta["eject_models"])
-        self.assertFalse(self.model.model._distorch_high_precision_loras)
+        self.assertFalse(self.model._distorch_v2_meta["high_precision_loras"])
+        self.assertFalse(hasattr(self.model.model, "_distorch_high_precision_loras"))
         self.assertEqual(self.clip.patcher._distorch_v2_meta["lora_mode"], "native")
         self.assertFalse(hasattr(self.vae.patcher, "_distorch_v2_meta"))
 

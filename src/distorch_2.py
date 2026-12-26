@@ -23,7 +23,7 @@ from .distributed_memory import (
     reserve_devices,
     resident_storage_bytes,
 )
-from .lora_policy import attach_functions, runtime_patch
+from .lora_policy import attach_functions, layer_patches, resolve_mode
 from .memory_utils import model_parameter_bytes, supports_donor
 
 
@@ -84,19 +84,23 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
     previously_loaded = self.loaded_size()
     allocations = metadata["full_allocation"]
 
-    if not hasattr(self.model, "_distorch_high_precision_loras"):
-        self.model._distorch_high_precision_loras = True
-
     if not hasattr(self.model, "current_weight_patches_uuid"):
         self.model.current_weight_patches_uuid = None
 
-    mode = "merged" if force_patch_weights else metadata.get("lora_mode", "merged")
+    mode = resolve_mode(metadata.get("lora_mode", "merged"), force=force_patch_weights)
+    high_precision_loras = metadata.get(
+        "high_precision_loras", getattr(self.model, "_distorch_high_precision_loras", True)
+    )
     placement = (allocations, torch.device(device_to))
     unpatch_weights = self.model.current_weight_patches_uuid is not None and (
         self.model.current_weight_patches_uuid != self.patches_uuid
         or force_patch_weights
         or getattr(self.model, "_distorch_applied_mode", "merged") != mode
-        or (mode == "native" and getattr(self.model, "_distorch_placement", None) != placement)
+        or getattr(self.model, "_distorch_applied_precision", True) != high_precision_loras
+        or (
+            (mode == "native" or not high_precision_loras)
+            and getattr(self.model, "_distorch_placement", None) != placement
+        )
     )
 
     if unpatch_weights:
@@ -111,7 +115,6 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
     reserve_devices(self, device_assignments, mm)
 
     model_original_dtype = comfy.utils.weight_dtype(self.model.state_dict())
-    high_precision_loras = getattr(self.model, "_distorch_high_precision_loras", True)
     # Use standard ComfyUI load list - the device comparison fix ensures we don't crash
     loading = self._load_list()
     loading.sort(reverse=True)
@@ -147,20 +150,8 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
             continue
 
         block_target_device = device_assignments["block_assignments"].get(module_name, device_to)
-        layer_mode = mode
-        if mode == "native":
-            # Match core’s static ModelPatcher using the fixed split as its memory decision.
-            layer_mode = (
-                "merged" if torch.device(block_target_device) == placement[1] else "runtime"
-            )
-        patches = []
-        for name in ("weight", "bias"):
-            key = f"{module_name}.{name}" if module_name else name
-            if key in self.patches or key in self.weight_wrapper_patches:
-                runtime = runtime_patch(
-                    self, module_object, name, key, layer_mode, force_patch_weights
-                )
-                patches.append((name, key, runtime))
+        donor = torch.device(block_target_device) != placement[1]
+        patches = list(layer_patches(self, module_object, module_name, mode, donor=donor))
 
         # Packed runtime weights never need a dequantize/merge/repack round trip.
         merge = any(key in self.patches and fn is None for _, key, fn in patches)
@@ -187,7 +178,7 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
                         f"[MultiGPU DisTorch V2] Cast {module_name}.{param_name} to FP8 for CPU storage"
                     )
 
-        if torch.device(block_target_device) != torch.device(device_to):
+        if donor:
             if merge:
                 module_object.to(block_target_device)
             module_object.comfy_cast_weights = True
@@ -196,6 +187,7 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
         module_object.comfy_patched_weights = True
         mem_counter += module_size
 
+    self.model._distorch_applied_precision = high_precision_loras
     self.model._distorch_applied_mode = mode
     self.model._distorch_placement = placement
     self.model.current_weight_patches_uuid = self.patches_uuid

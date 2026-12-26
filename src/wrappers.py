@@ -11,7 +11,7 @@ from typing import Any
 from .compatibility import fixed_allocation, static_output
 from .device_utils import get_device_list
 from .loader_execution import adapt_loader_execution
-from .lora_policy import MODES, lora_mode_input
+from .lora_policy import lora_mode_input, resolve_mode
 
 logger: Any = logging.getLogger("MultiGPU")
 
@@ -82,16 +82,15 @@ def _create_distorch_safetensor_v2_override(
             **kwargs,
         ):
             device_value = kwargs.get(device_param_name)
-            settings_str = f"{device_value}{virtual_vram_gb}{donor_device}{expert_mode_allocations}{eject_models}{lora_mode}"
-            current_hash = hashlib.sha256(settings_str.encode()).hexdigest()
-
-            if not hasattr(cls, "_last_hash"):
-                cls._last_hash = current_hash
-                logger.mgpu_mm_log(f"IS_CHANGED first call: {current_hash[:8]}")
-            elif cls._last_hash != current_hash:
-                cls._last_hash = current_hash
-                logger.mgpu_mm_log(f"IS_CHANGED CHANGED: {current_hash[:8]} ← settings changed")
-            return current_hash
+            settings = (
+                device_value,
+                virtual_vram_gb,
+                donor_device,
+                expert_mode_allocations,
+                eject_models,
+                lora_mode,
+            )
+            return hashlib.sha256(repr(settings).encode()).hexdigest()
 
         def override(
             self,
@@ -136,8 +135,7 @@ def _create_distorch_safetensor_v2_override(
                 if apply_device_kwarg_workaround:
                     clean_kwargs["device"] = "default"
 
-                if lora_mode not in MODES:
-                    raise ValueError(f"Unknown LoRA mode {lora_mode!r}")
+                lora_mode = resolve_mode(lora_mode)
                 target = device_value if device_value is not None else original_device
                 full_allocation = fixed_allocation(
                     target, virtual_vram_gb, donor_device, expert_mode_allocations

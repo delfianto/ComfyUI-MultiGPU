@@ -58,7 +58,19 @@ def main():
         "--checkpoint", type=Path, help="Complete SD 1.x or SDXL checkpoint for component parity"
     )
     parser.add_argument("--vision", type=Path, help="CLIP Vision H weights for embedding parity")
+    parser.add_argument(
+        "--stress-cycles",
+        type=int,
+        default=0,
+        help="Repeat checkpoint and H3 LoRA load/unload checks",
+    )
     args = parser.parse_args()
+    if args.stress_cycles < 0 or (
+        args.stress_cycles and not (args.aimdo and args.checkpoint and args.h3_loras)
+    ):
+        parser.error(
+            "Stress cycles require --aimdo, --checkpoint and --h3-loras and a nonnegative count"
+        )
     if args.h3_loras and not args.h3_unet:
         parser.error("--h3-loras requires --h3-unet")
     if args.aimdo and not args.cpu_donor:
@@ -333,7 +345,7 @@ def main():
     if args.aimdo:
         assert implementation._aimdo_device_ready(torch.device("cuda:0")) is True
         with torch.inference_mode():
-            if args.checkpoint:
+            if args.checkpoint and not args.stress_cycles:
                 check_checkpoint(args.checkpoint, nodes, folder_paths, mm)
             if args.vision:
                 check_vision(args.vision, nodes, folder_paths, mm)
@@ -341,8 +353,10 @@ def main():
                 check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
             if args.h3_unet:
                 check_quantized(args.h3_unet, nodes, folder_paths, mm)
-                if args.h3_loras:
-                    check_auto_loras(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
+                if args.stress_cycles:
+                    stress_lifecycle(args, nodes, folder_paths, mm)
+                elif args.h3_loras:
+                    check_lora_stack(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
         # Match the executor cleanup before AIMDO is torn down at process exit.
         mm.reset_cast_buffers()
         assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
@@ -414,6 +428,13 @@ def check_lora_switches(mp, mm, register, mode):
                 assert len(layer.weight_function) == int(mode == "runtime" and model is not base)
                 torch.testing.assert_close(net(torch.tensor([1.0, 2.0])), torch.tensor(expected))
                 if model is both:
+                    for choice in ("runtime", "merged", "native", "auto", mode):
+                        model._distorch_v2_meta["lora_mode"] = choice
+                        model.partially_load(cpu)
+                        assert len(layer.weight_function) == int(choice == "runtime")
+                        torch.testing.assert_close(
+                            net(torch.tensor([1.0, 2.0])), torch.tensor(expected)
+                        )
                     model.partially_load(cpu, force_patch_weights=True)
                     assert not layer.weight_function
                     torch.testing.assert_close(
@@ -589,7 +610,42 @@ def check_quantized(path, nodes, folder_paths, mm):
         mm.unload_all_models()
 
 
-def check_auto_loras(path, adapters, nodes, folder_paths, mm):
+def stress_lifecycle(args, nodes, folder_paths, mm):
+    """Alternate complete checkpoints with dynamic and fixed packed model loads."""
+    import gc
+
+    import torch
+
+    baseline = {id(model) for model in mm.loaded_models()}
+    for cycle in range(args.stress_cycles):
+        torch.cuda.reset_peak_memory_stats()
+        check_checkpoint(args.checkpoint, nodes, folder_paths, mm)
+        refs = []
+        for mode in (None, "native"):
+            refs.extend(
+                check_lora_stack(args.h3_unet, args.h3_loras, nodes, folder_paths, mm, mode)
+            )
+            mm.reset_cast_buffers()
+            gc.collect()
+            mm.soft_empty_cache()
+            torch.cuda.synchronize()
+            assert {id(model) for model in mm.loaded_models()} <= baseline, [
+                (type(m).__name__, getattr(m, "load_device", None))
+                for m in mm.loaded_models()
+                if id(m) not in baseline
+            ]
+            assert all(ref() is None for ref in refs), "H3 patcher or model survived unload"
+        mib = 1024**2
+        free, total = torch.cuda.mem_get_info()
+        print(
+            f"Cycle {cycle + 1}: allocated={torch.cuda.memory_allocated() / mib:.1f} MiB "
+            f"reserved={torch.cuda.memory_reserved() / mib:.1f} MiB "
+            f"peak={torch.cuda.max_memory_allocated() / mib:.1f} MiB "
+            f"device_used={(total - free) / mib:.1f} MiB"
+        )
+
+
+def check_lora_stack(path, adapters, nodes, folder_paths, mm, mode=None):
     """Compare the same packed layers across clone switches with a 4 GiB request."""
     import comfy.sd
     import comfy.utils
@@ -603,10 +659,13 @@ def check_auto_loras(path, adapters, nodes, folder_paths, mm):
         weight_dtype="default",
         compute_device="cuda:0",
         donor_device="cpu",
-        expert_mode_allocations="auto",
+        virtual_vram_gb=12,
+        eject_models=False,
+        lora_mode=mode or "merged",
+        expert_mode_allocations="" if mode else "auto",
     )
-    assert not getattr(base, "_distorch_v2_meta", None)
-    assert base.is_dynamic(), "Automatic H3 placement must retain AIMDO"
+    assert bool(getattr(base, "_distorch_v2_meta", None)) == bool(mode)
+    assert base.is_dynamic() == (mode is None)
 
     def add(model, adapter):
         data = comfy.utils.load_torch_file(str(adapter.resolve(strict=True)), safe_load=True)
@@ -643,7 +702,8 @@ def check_auto_loras(path, adapters, nodes, folder_paths, mm):
         assert not torch.equal(original, single)
         assert not torch.equal(single, double)
         torch.testing.assert_close(run(base), original)
-        print("H3 automatic offload, LoRA stack and base restoration passed")
+        print(f"H3 {mode or 'dynamic'} offload, LoRA stack and base restoration passed")
+        return [weakref.ref(obj) for obj in (base, first, stacked, base.model)]
     finally:
         mm.unload_all_models()
 

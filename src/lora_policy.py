@@ -12,9 +12,25 @@ def lora_mode_input():
     }
 
 
-def runtime_patch(patcher, layer, name, key, mode, force):
+def resolve_mode(mode="merged", *, force=False):
+    if mode not in MODES:
+        raise ValueError(f"Unknown LoRA mode {mode!r}")
+    return "merged" if force else mode
+
+
+def layer_patches(patcher, layer, module_name, mode, *, donor):
+    """Resolve the saved strategies to core merge or runtime per parameter."""
+    if mode == "native":
+        mode = "runtime" if donor else "merged"
+    for name in ("weight", "bias"):
+        key = f"{module_name}.{name}" if module_name else name
+        if key in patcher.patches or key in patcher.weight_wrapper_patches:
+            yield name, key, _runtime_patch(patcher, layer, name, key, mode)
+
+
+def _runtime_patch(patcher, layer, name, key, mode):
     """Build a native patch only when core can apply it without changing shape."""
-    if force or mode == "merged" or key not in patcher.patches:
+    if mode == "merged" or key not in patcher.patches:
         return None
     if not hasattr(layer, "comfy_cast_weights") or not hasattr(layer, name + "_function"):
         return None

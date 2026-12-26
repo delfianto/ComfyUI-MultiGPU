@@ -306,6 +306,8 @@ class LoaderExecutionTests(unittest.TestCase):
             self.assertEqual(model._distorch_v2_meta["lora_mode"], mode)
             keys.add(node.IS_CHANGED(compute_device="cuda:0", lora_mode=mode))
         self.assertEqual(len(keys), 4)
+        self.assertFalse(hasattr(type(node).__bases__[0], "_last_hash"))
+        self.assertEqual(node.IS_CHANGED(), node.IS_CHANGED(lora_mode="merged"))
         with self.assertRaises(ValueError):
             node.override(lora_mode="other")
         self.assert_restored()

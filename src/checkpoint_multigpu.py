@@ -8,7 +8,7 @@ from .clip_runtime_device_guard import route_output
 from .compatibility import fixed_allocation, static_output
 from .device_utils import get_device_list
 from .distorch_2 import register_patched_safetensor_modelpatcher
-from .lora_policy import lora_mode_input
+from .lora_policy import lora_mode_input, resolve_mode
 
 
 def _place(value, target, allocation, config, *, encoder=False):
@@ -23,10 +23,10 @@ def _place(value, target, allocation, config, *, encoder=False):
         patcher = getattr(value, "patcher", value)
         patcher._distorch_v2_meta = {
             "full_allocation": allocation,
-            "lora_mode": config.get("lora_mode", "merged"),
+            "lora_mode": config["lora_mode"],
+            "high_precision_loras": config.get("high_precision_loras", True),
             "eject_models": False if encoder else config.get("eject_models", True),
         }
-        patcher.model._distorch_high_precision_loras = config.get("high_precision_loras", True)
         register_patched_safetensor_modelpatcher(patcher)
     return value
 
@@ -35,7 +35,8 @@ def load_checkpoint_with_placement(ckpt_path, device_config, distorch_config=Non
     """Keep native detection, conversion, metadata, precision and reload factories."""
     from . import cuda_device_guard
 
-    config = distorch_config or {}
+    config = dict(distorch_config or {})
+    config["lora_mode"] = resolve_mode(config.get("lora_mode", "merged"))
     unet = torch.device(device_config["unet_device"])
     clip = torch.device(device_config["clip_device"])
     vae = torch.device(device_config["vae_device"])
