@@ -3,8 +3,8 @@ Model Management Extensions for MultiGPU
 Extends ComfyUI's model management with multi-device capabilities and lifecycle tracking.
 """
 
-import hashlib
 import logging
+from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,31 +16,8 @@ import torch
 logger: Any = logging.getLogger("MultiGPU")
 
 
-# ==========================================================================================
-# Model Analysis and Store Management (DisTorch V1 & V2)
-# ==========================================================================================
-
-# DisTorch V1 GGUF stores (backwards compatibility)
-model_allocation_store = {}
-
-
-def create_model_hash(model, caller):
-    """Create a unique hash for a GGUF model to track allocations (DisTorch V1)"""
-    model_type = type(model.model).__name__
-    model_size = model.model_size()
-    first_layers = str(list(model.model_state_dict().keys())[:3])
-    identifier = f"{model_type}_{model_size}_{first_layers}"
-    final_hash = hashlib.sha256(identifier.encode()).hexdigest()
-    logger.debug(f"[MultiGPU_DisTorch_HASH] Created hash for {caller}: {final_hash[:8]}...")
-    return final_hash
-
-
-# ==========================================================================================
-# Memory Logging Infrastructure
-# ==========================================================================================
-
-_MEM_SNAPSHOT_LAST = {}
-_MEM_SNAPSHOT_SERIES = {}
+# Bound the whole history, including callers that generate unique identifiers.
+_MEMORY_HISTORY = deque(maxlen=256)
 
 
 def _capture_memory_snapshot():
@@ -67,47 +44,27 @@ def _capture_memory_snapshot():
     return snapshot
 
 
+def _log_snapshot(identifier, tag, ts, snapshot):
+    timestamp = ts.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    label = f"{identifier}_{tag}".ljust(35)
+    parts = [f"{dev}|{snapshot[dev][0] / 1024**3:.2f}" for dev in sorted(snapshot)]
+    logger.mgpu_mm_log(f"{timestamp} {label} {' '.join(parts)}")
+
+
 def multigpu_memory_log(identifier, tag):
-    """Record timestamped memory snapshot with clean aligned logging"""
+    """Keep the most recent 256 explicit samples across all callers."""
     if identifier == "print_summary":
-        for id_key in sorted(_MEM_SNAPSHOT_SERIES.keys()):
-            series = _MEM_SNAPSHOT_SERIES[id_key]
-            logger.mgpu_mm_log(f"=== memory summary: {id_key} ===")
-            for ts, tag_name, snap in series:
-                parts = []
-                cpu_used, _cpu_total = snap.get("cpu", (0, 0))
-                parts.append(f"cpu|{cpu_used / (1024**3):.2f}")
-                for dev in sorted([k for k in snap.keys() if k != "cpu"]):
-                    used, _total = snap[dev]
-                    parts.append(f"{dev}|{used / (1024**3):.2f}")
-                ts_str = ts.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-                tag_padded = f"{id_key}_{tag_name}".ljust(35)
-                logger.mgpu_mm_log(f"{ts_str} {tag_padded} {' '.join(parts)}")
+        previous = None
+        for key, label, ts, snapshot in sorted(_MEMORY_HISTORY.copy(), key=lambda row: row[0]):
+            if key != previous:
+                logger.mgpu_mm_log(f"=== memory summary: {key} ===")
+                previous = key
+            _log_snapshot(key, label, ts, snapshot)
         return
 
-    ts = datetime.now(UTC)
-    curr = _capture_memory_snapshot()
-
-    # Store in series
-    if identifier not in _MEM_SNAPSHOT_SERIES:
-        _MEM_SNAPSHOT_SERIES[identifier] = []
-    _MEM_SNAPSHOT_SERIES[identifier].append((ts, tag, curr))
-
-    # Clean aligned format: timestamp + padded tag + memory values
-    ts_str = ts.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    tag_padded = f"{identifier}_{tag}".ljust(35)
-
-    parts = []
-    cpu_used, _ = curr.get("cpu", (0, 0))
-    parts.append(f"cpu|{cpu_used / (1024**3):.2f}")
-
-    for dev in sorted(k for k in curr if k != "cpu"):
-        used, _ = curr[dev]
-        parts.append(f"{dev}|{used / (1024**3):.2f}")
-
-    logger.mgpu_mm_log(f"{ts_str} {tag_padded} {' '.join(parts)}")
-
-    _MEM_SNAPSHOT_LAST[identifier] = (tag, curr)
+    sample = (identifier, tag, datetime.now(UTC), _capture_memory_snapshot())
+    _MEMORY_HISTORY.append(sample)
+    _log_snapshot(*sample)
 
 
 # ==========================================================================================

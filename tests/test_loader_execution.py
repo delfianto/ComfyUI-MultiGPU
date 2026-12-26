@@ -295,6 +295,37 @@ class LoaderExecutionTests(unittest.TestCase):
         ):
             asyncio.run(exercise())
 
+    def test_legacy_donor_order_and_provider_keywords(self):
+        for factory in (
+            "override_class_with_distorch_gguf",
+            "override_class_with_distorch_clip",
+            "override_class_with_distorch_clip_no_device",
+        ):
+            patcher = SimpleNamespace(model=object())
+
+            def load(_self, *, future_option, output=patcher):
+                self.assertTrue(future_option)
+                return (SimpleNamespace(patcher=output),)
+
+            node = self.node(factory, load)
+            node.override(
+                device="cuda:1", virtual_vram_gb=2.0, use_other_vram=True, future_option=True
+            )
+            self.assertEqual(
+                patcher._distorch_v2_meta, {"full_allocation": "#cuda:1;2.0;cuda:0,cpu"}
+            )
+            self.assert_restored()
+
+    def test_gguf_auto_skips_registration_and_default_uses_current_device(self):
+        node = self.node(
+            "override_class_with_distorch_gguf_v2", lambda _self: (SimpleNamespace(model=object()),)
+        )
+        node.override(expert_mode_allocations="auto")
+        self.registration.assert_not_called()
+        (model,) = node.override()
+        self.assertEqual(model._distorch_v2_meta["full_allocation"], "#cuda:0;4.0;cpu")
+        self.assert_restored()
+
     def test_lora_mode_is_local_to_placement_and_changes_cache_key(self):
         def load(_self):
             return (SimpleNamespace(model=SimpleNamespace()),)

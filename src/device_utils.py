@@ -4,7 +4,6 @@ import logging
 from typing import Any
 
 import comfy.model_management as mm
-import psutil
 import torch
 
 logger: Any = logging.getLogger("MultiGPU")
@@ -180,111 +179,17 @@ def parse_device_string(device_string):
 
 
 def soft_empty_cache_multigpu():
-    """Clear allocator caches across all devices using context managers to preserve calling thread device context."""
-    from .model_management_mgpu import multigpu_memory_log
-
-    logger.mgpu_mm_log("soft_empty_cache_multigpu: starting GC and multi-device cache clear")
-
+    """Explicit compatibility entry point. Core owns backend cache handling."""
     gc.collect()
-
-    # Clear cache for ALL devices (not just ComfyUI's single device)
-    all_devices = get_device_list()
-    logger.mgpu_mm_log(f"soft_empty_cache_multigpu: devices to clear = {all_devices}")
-
-    # Check global availability first to avoid unnecessary iteration if backend is missing
-    is_cuda_available = (
-        hasattr(torch, "cuda") and hasattr(torch.cuda, "is_available") and torch.cuda.is_available()
-    )
-
-    for device_str in all_devices:
-        if device_str.startswith("cuda:"):
-            if is_cuda_available:
-                device_idx = int(device_str.split(":")[1])
-                logger.mgpu_mm_log(f"Clearing CUDA cache on {device_str} (idx={device_idx})")
-                multigpu_memory_log("general", f"pre-empty:{device_str}")
-                with torch.cuda.device(device_idx):
-                    torch.cuda.synchronize()
-                    torch.cuda.empty_cache()
-                    if hasattr(torch.cuda, "ipc_collect"):
-                        torch.cuda.ipc_collect()
-                logger.mgpu_mm_log(f"Cleared CUDA cache (and IPC if available) on {device_str}")
-                multigpu_memory_log("general", f"post-empty:{device_str}")
-
-        elif device_str == "mps":
-            if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-                logger.mgpu_mm_log("Clearing MPS cache")
-                multigpu_memory_log("general", f"pre-empty:{device_str}")
-                torch.mps.empty_cache()
-                logger.mgpu_mm_log("Cleared MPS cache")
-                multigpu_memory_log("general", f"post-empty:{device_str}")
-
-        elif device_str.startswith("xpu:"):
-            if hasattr(torch, "xpu") and hasattr(torch.xpu, "empty_cache"):
-                logger.mgpu_mm_log(f"Clearing XPU cache on {device_str}")
-                multigpu_memory_log("general", f"pre-empty:{device_str}")
-                torch.xpu.empty_cache()
-                logger.mgpu_mm_log(f"Cleared XPU cache on {device_str}")
-                multigpu_memory_log("general", f"post-empty:{device_str}")
-
-        elif device_str.startswith("npu:"):
-            if hasattr(torch, "npu") and hasattr(getattr(torch, "npu"), "empty_cache"):
-                logger.mgpu_mm_log(f"Clearing NPU cache on {device_str}")
-                multigpu_memory_log("general", f"pre-empty:{device_str}")
-                getattr(torch, "npu").empty_cache()
-                logger.mgpu_mm_log(f"Cleared NPU cache on {device_str}")
-                multigpu_memory_log("general", f"post-empty:{device_str}")
-
-        elif device_str.startswith("mlu:"):
-            if hasattr(torch, "mlu") and hasattr(getattr(torch, "mlu"), "empty_cache"):
-                logger.mgpu_mm_log(f"Clearing MLU cache on {device_str}")
-                multigpu_memory_log("general", f"pre-empty:{device_str}")
-                getattr(torch, "mlu").empty_cache()
-                logger.mgpu_mm_log(f"Cleared MLU cache on {device_str}")
-                multigpu_memory_log("general", f"post-empty:{device_str}")
-
-        elif device_str.startswith("corex:"):
-            if hasattr(torch, "corex") and hasattr(getattr(torch, "corex"), "empty_cache"):
-                logger.mgpu_mm_log(f"Clearing CoreX cache on {device_str}")
-                multigpu_memory_log("general", f"pre-empty:{device_str}")
-                getattr(torch, "corex").empty_cache()
-                logger.mgpu_mm_log(f"Cleared CoreX cache on {device_str}")
-                multigpu_memory_log("general", f"post-empty:{device_str}")
-
-    multigpu_memory_log("general", "post-soft-empty")
-
-
-# ==========================================================================================
-# Memory Inspection Utilities
-# ==========================================================================================
+    mm.soft_empty_cache()
 
 
 def comfyui_memory_load(tag):
-    """Return single-line pipe-delimited snapshot of system and device memory usage in GiB."""
-    # CPU RAM
-    vm = psutil.virtual_memory()
-    cpu_used_gib = vm.used / (1024.0**3)
-    cpu_total_gib = vm.total / (1024.0**3)
+    """Return a pipe-delimited snapshot of system and device usage in GiB."""
+    from .model_management_mgpu import _capture_memory_snapshot
 
-    segments = [f"tag={tag}", f"cpu={cpu_used_gib:.2f}/{cpu_total_gib:.2f}"]
-
-    # Enumerate non-CPU devices
-    devices = [d for d in get_device_list() if d != "cpu"]
-
-    # Append per-device VRAM used/total
-    for dev_str in devices:
-        device = torch.device(dev_str)
-        total = mm.get_total_memory(device)
-        free_info = mm.get_free_memory(device, torch_free_too=True)
-        # free_info may be a tuple (system_free, torch_cache_free) or a single value
-        if isinstance(free_info, tuple):
-            system_free = free_info[0]
-        else:
-            system_free = free_info
-        used = max(0, (total or 0) - (system_free or 0))
-
-        used_gib = used / (1024.0**3)
-        total_gib = (total or 0) / (1024.0**3)
-        if total_gib > 0:
-            segments.append(f"{dev_str}={used_gib:.2f}/{total_gib:.2f}")
-
+    segments = [f"tag={tag}"]
+    for device, (used, total) in _capture_memory_snapshot().items():
+        if total:
+            segments.append(f"{device}={used / 1024**3:.2f}/{total / 1024**3:.2f}")
     return "|".join(segments)

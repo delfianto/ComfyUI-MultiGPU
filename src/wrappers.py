@@ -5,32 +5,79 @@ All node override/wrapper generation functions consolidated in one location
 
 import hashlib
 import inspect
-import logging
-from typing import Any
+from contextlib import contextmanager, nullcontext
 
 from .compatibility import fixed_allocation, static_output
 from .device_utils import get_device_list
 from .loader_execution import adapt_loader_execution
 from .lora_policy import lora_mode_input, resolve_mode
 
-logger: Any = logging.getLogger("MultiGPU")
+
+def _device_inputs(cls, name="device"):
+    """Copy only the maps we modify. Provider metadata can be noncopyable."""
+    inputs = cls.INPUT_TYPES().copy()
+    devices = get_device_list()
+    inputs["optional"] = inputs.get("optional", {}).copy()
+    inputs["optional"][name] = (
+        devices,
+        {"default": devices[1] if len(devices) > 1 else devices[0]},
+    )
+    return inputs, devices
 
 
-# ============================================================================
-# DISTORCH V2 SAFETENSOR WRAPPERS (DisTorch2 for .safetensors and .gguf)
-# ============================================================================
+def _device_scope(*, encoder=False):
+    """Bind provider selectors once, then restore the caller on every exit."""
+    if encoder:
+        from . import get_current_text_encoder_device as current
+        from . import set_current_text_encoder_device as select
+    else:
+        from . import get_current_device as current
+        from . import set_current_device as select
+
+    @contextmanager
+    def selected(device):
+        previous = current()
+        try:
+            if device is not None:
+                select(device)
+            yield previous if device is None else device
+        finally:
+            select(previous)
+
+    return selected
 
 
-def _create_distorch_safetensor_v2_override(
-    cls,
-    device_param_name,
-    device_setter_func,
-    apply_device_kwarg_workaround,
-    eject_models_default=True,
-):
-    """Internal factory function creating DisTorch2 override class with parameterized device selection behavior."""
+def _register_split(outputs, allocation, *, legacy=False, **settings):
     from .distorch_2 import register_patched_safetensor_modelpatcher
 
+    if allocation:
+        patcher = outputs[0]
+        if not legacy or not hasattr(patcher, "model"):
+            patcher = getattr(patcher, "patcher", patcher)
+        if hasattr(patcher, "model"):
+            patcher._distorch_v2_meta = {"full_allocation": allocation, **settings}
+            register_patched_safetensor_modelpatcher(patcher)
+    return outputs
+
+
+def _split_inputs(cls, *, legacy=False, device_name="compute_device"):
+    inputs, devices = _device_inputs(cls, device_name)
+    optional = inputs["optional"]
+    optional["virtual_vram_gb"] = (
+        "FLOAT",
+        {"default": 4.0, "min": 0.0, "max": 24.0 if legacy else 128.0, "step": 0.1},
+    )
+    if legacy:
+        optional["use_other_vram"] = ("BOOLEAN", {"default": False})
+    else:
+        optional["donor_device"] = (devices, {"default": "cpu"})
+    optional["expert_mode_allocations"] = ("STRING", {"multiline": False, "default": ""})
+    return inputs
+
+
+def _create_distorch_safetensor_v2_override(cls, *, encoder=False, default_device_kwarg=False):
+    device_param_name = "device" if encoder else "compute_device"
+    eject_models_default = not encoder
     try:
         option = inspect.signature(getattr(cls, cls.FUNCTION)).parameters.get("disable_dynamic")
     except (TypeError, ValueError):
@@ -40,27 +87,14 @@ def _create_distorch_safetensor_v2_override(
         inspect.Parameter.KEYWORD_ONLY,
     )
 
+    selected = _device_scope(encoder=encoder)
+
     class NodeOverrideDisTorchSafetensorV2(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"][device_param_name] = (devices, {"default": default_device})
-            inputs["optional"]["virtual_vram_gb"] = (
-                "FLOAT",
-                {"default": 4.0, "min": 0.0, "max": 128.0, "step": 0.1},
-            )
-            inputs["optional"]["donor_device"] = (devices, {"default": "cpu"})
-            inputs["optional"]["expert_mode_allocations"] = (
-                "STRING",
-                {
-                    "multiline": False,
-                    "default": "",
-                    "tooltip": "Use auto with a CPU donor for ComfyUI placement, including Dynamic VRAM when available. Overrides the fixed split and LoRA policy.",
-                },
+            inputs = _split_inputs(cls, device_name=device_param_name)
+            inputs["optional"]["expert_mode_allocations"][1]["tooltip"] = (
+                "Use auto with a CPU donor for ComfyUI placement, including Dynamic VRAM when available. Overrides the fixed split and LoRA policy."
             )
             inputs["optional"]["eject_models"] = ("BOOLEAN", {"default": eject_models_default})
             inputs["optional"]["lora_mode"] = lora_mode_input()
@@ -103,67 +137,21 @@ def _create_distorch_safetensor_v2_override(
             **kwargs,
         ):
 
-            device_value = kwargs.get(device_param_name)
-
-            # Capture the current device at runtime so we can restore it later
-            from . import get_current_device, get_current_text_encoder_device
-
-            original_device = (
-                get_current_device()
-                if device_param_name == "compute_device"
-                else get_current_text_encoder_device()
-            )
-
-            try:
-                if device_value is not None:
-                    device_setter_func(device_value)
-
-                # Strip MultiGPU-specific parameters before calling original function (REMOVE eject_models, eject_models and virtual_vram_gb since we handle them above)
-                clean_kwargs = {
-                    k: v
-                    for k, v in kwargs.items()
-                    if k
-                    not in [
-                        device_param_name,
-                        "virtual_vram_gb",
-                        "donor_device",
-                        "expert_mode_allocations",
-                        "eject_models",
-                    ]
-                }
-
-                if apply_device_kwarg_workaround:
-                    clean_kwargs["device"] = "default"
-
-                lora_mode = resolve_mode(lora_mode)
-                target = device_value if device_value is not None else original_device
-                full_allocation = fixed_allocation(
+            device = kwargs.pop(device_param_name, None)
+            with selected(device) as target:
+                if default_device_kwarg:
+                    kwargs["device"] = "default"
+                mode = resolve_mode(lora_mode)
+                allocation = fixed_allocation(
                     target, virtual_vram_gb, donor_device, expert_mode_allocations
                 )
                 fn = getattr(super(), cls.FUNCTION)
-                if not full_allocation:
-                    # Core selects Dynamic VRAM or its own fallback for this loader.
-                    return (yield fn, args, clean_kwargs)
-
+                if not allocation:
+                    return (yield fn, args, kwargs)
                 if native_switch:
-                    clean_kwargs["disable_dynamic"] = True
-                out = static_output((yield fn, args, clean_kwargs))
-
-                model_to_check = getattr(out[0], "patcher", out[0])
-
-                if hasattr(model_to_check, "model"):
-                    model_to_check._distorch_v2_meta = {
-                        "full_allocation": full_allocation,
-                        "eject_models": eject_models,
-                        "lora_mode": lora_mode,
-                    }
-                    register_patched_safetensor_modelpatcher(model_to_check)
-
-                logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
-
-                return out
-            finally:
-                device_setter_func(original_device)
+                    kwargs["disable_dynamic"] = True
+                out = static_output((yield fn, args, kwargs))
+                return _register_split(out, allocation, eject_models=eject_models, lora_mode=mode)
 
     NodeOverrideDisTorchSafetensorV2.override = adapt_loader_execution(
         cls, NodeOverrideDisTorchSafetensorV2.override
@@ -172,75 +160,30 @@ def _create_distorch_safetensor_v2_override(
 
 
 def override_class_with_distorch_safetensor_v2(cls):
-    """DisTorch 2.0 wrapper for safetensor UNet/VAE models"""
-    from . import set_current_device
-
-    return _create_distorch_safetensor_v2_override(
-        cls,
-        device_param_name="compute_device",
-        device_setter_func=set_current_device,
-        apply_device_kwarg_workaround=False,
-    )
+    return _create_distorch_safetensor_v2_override(cls)
 
 
 def override_class_with_distorch_safetensor_v2_clip(cls):
-    """DisTorch 2.0 wrapper for safetensor CLIP models (with device kwarg workaround)"""
-    from . import set_current_text_encoder_device
-
-    return _create_distorch_safetensor_v2_override(
-        cls,
-        device_param_name="device",
-        device_setter_func=set_current_text_encoder_device,
-        apply_device_kwarg_workaround=True,
-        eject_models_default=False,  # CLIP defaults to False
-    )
+    return _create_distorch_safetensor_v2_override(cls, encoder=True, default_device_kwarg=True)
 
 
 def override_class_with_distorch_safetensor_v2_clip_no_device(cls):
-    """DisTorch 2.0 wrapper for safetensor Triple/Quad CLIP models (no device kwarg workaround)"""
-    from . import set_current_text_encoder_device
-
-    return _create_distorch_safetensor_v2_override(
-        cls,
-        device_param_name="device",
-        device_setter_func=set_current_text_encoder_device,
-        apply_device_kwarg_workaround=False,
-        eject_models_default=False,  # CLIP defaults to False
-    )
+    return _create_distorch_safetensor_v2_override(cls, encoder=True)
 
 
-# ============================================================================
-# DISTORCH V1 LEGACY WRAPPERS (Rewritten to call V2 backend)
-# ============================================================================
+def _legacy_split(cls, *, encoder=False):
+    """Keep the original widgets and expert allocation syntax for saved graphs."""
 
+    selected = _device_scope(encoder=encoder)
 
-def override_class_with_distorch_gguf(cls):
-    """DisTorch V1 Legacy wrapper - maintains V1 UI but calls V2 backend"""
-    from . import get_current_device, set_current_device
-    from .distorch_2 import register_patched_safetensor_modelpatcher
-
-    class NodeOverrideDisTorchGGUFLegacy(cls):
+    class LegacySplit(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
-            inputs["optional"]["virtual_vram_gb"] = (
-                "FLOAT",
-                {"default": 4.0, "min": 0.0, "max": 24.0, "step": 0.1},
-            )
-            inputs["optional"]["use_other_vram"] = ("BOOLEAN", {"default": False})
-            inputs["optional"]["expert_mode_allocations"] = (
-                "STRING",
-                {"multiline": False, "default": ""},
-            )
-            return inputs
+            return _split_inputs(cls, legacy=True, device_name="device")
 
-        CATEGORY = "multigpu/legacy"
+        CATEGORY = "multigpu" if encoder else "multigpu/legacy"
         FUNCTION = "override"
-        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (Legacy)"
+        TITLE = f"{getattr(cls, 'TITLE', cls.__name__)} ({'DisTorch' if encoder else 'Legacy'})"
 
         def override(
             self,
@@ -251,94 +194,51 @@ def override_class_with_distorch_gguf(cls):
             virtual_vram_gb=0.0,
             **kwargs,
         ):
-            # Capture and restore the current device to avoid leaking global state
-            original_device = get_current_device()
-            try:
-                if device is not None:
-                    set_current_device(device)
-
-                # Strip MultiGPU-specific parameters before calling original function
-                clean_kwargs = {
-                    k: v
-                    for k, v in kwargs.items()
-                    if k
-                    not in [
-                        "device",
-                        "virtual_vram_gb",
-                        "use_other_vram",
-                        "expert_mode_allocations",
-                    ]
-                }
-
-                vram_string = ""
+            with selected(device) as target:
+                budget = ""
                 if virtual_vram_gb > 0:
+                    donors = []
                     if use_other_vram:
-                        available_devices = [d for d in get_device_list() if d != "cpu"]
-                        other_devices = [d for d in available_devices if d != device]
-                        other_devices.sort(
-                            key=lambda x: int(x.split(":")[1] if ":" in x else x[-1]), reverse=False
-                        )
-                        device_string = ",".join(other_devices + ["cpu"])
-                        vram_string = f"{device};{virtual_vram_gb};{device_string}"
-                    else:
-                        vram_string = f"{device};{virtual_vram_gb};cpu"
-
-                full_allocation = (
-                    f"{expert_mode_allocations}#{vram_string}"
-                    if expert_mode_allocations or vram_string
+                        donors = [d for d in get_device_list() if d not in ("cpu", target)]
+                        donors.sort(key=lambda d: int(d.partition(":")[2] or 0))
+                    budget = f"{target};{virtual_vram_gb};{','.join([*donors, 'cpu'])}"
+                allocation = (
+                    f"{expert_mode_allocations}#{budget}"
+                    if expert_mode_allocations or budget
                     else ""
                 )
+                out = yield getattr(super(), cls.FUNCTION), args, kwargs
+                return _register_split(out, allocation, legacy=True)
 
-                fn = getattr(super(), cls.FUNCTION)
-                out = yield fn, args, clean_kwargs
+    LegacySplit.override = adapt_loader_execution(cls, LegacySplit.override)
+    return LegacySplit
 
-                model_to_check = None
-                if hasattr(out[0], "model"):
-                    model_to_check = out[0]
-                elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
-                    model_to_check = out[0].patcher
 
-                if model_to_check and full_allocation:
-                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
-                    register_patched_safetensor_modelpatcher(model_to_check)
-                return out
-            finally:
-                set_current_device(original_device)
+def override_class_with_distorch_gguf(cls):
+    return _legacy_split(cls)
 
-    NodeOverrideDisTorchGGUFLegacy.override = adapt_loader_execution(
-        cls, NodeOverrideDisTorchGGUFLegacy.override
-    )
-    return NodeOverrideDisTorchGGUFLegacy
+
+def override_class_with_distorch_clip(cls):
+    return _legacy_split(cls, encoder=True)
+
+
+override_class_with_distorch_clip_no_device = override_class_with_distorch_clip
+override_class_with_distorch = override_class_with_distorch_gguf
 
 
 def override_class_with_distorch_gguf_v2(cls):
-    """DisTorch V2 wrapper for GGUF models"""
-    from . import get_current_device, set_current_device
-    from .distorch_2 import register_patched_safetensor_modelpatcher
+    """Keep GGUF provider patchers and the original four placement widgets."""
+
+    selected = _device_scope()
 
     class NodeOverrideDisTorchGGUFv2(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            compute_device = devices[1] if len(devices) > 1 else devices[0]
-
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["compute_device"] = (devices, {"default": compute_device})
-            inputs["optional"]["virtual_vram_gb"] = (
-                "FLOAT",
-                {"default": 4.0, "min": 0.0, "max": 128.0, "step": 0.1},
-            )
-            inputs["optional"]["donor_device"] = (devices, {"default": "cpu"})
-            inputs["optional"]["expert_mode_allocations"] = (
-                "STRING",
-                {"multiline": False, "default": ""},
-            )
-            return inputs
+            return _split_inputs(cls)
 
         CATEGORY = "multigpu/distorch_2"
         FUNCTION = "override"
-        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch2)"
+        TITLE = f"{getattr(cls, 'TITLE', cls.__name__)} (DisTorch2)"
 
         def override(
             self,
@@ -349,53 +249,12 @@ def override_class_with_distorch_gguf_v2(cls):
             expert_mode_allocations="",
             **kwargs,
         ):
-            original_device = get_current_device()
-            try:
-                if compute_device is not None:
-                    set_current_device(compute_device)
-
-                # Strip MultiGPU-specific parameters before calling original function
-                clean_kwargs = {
-                    k: v
-                    for k, v in kwargs.items()
-                    if k
-                    not in [
-                        "compute_device",
-                        "virtual_vram_gb",
-                        "donor_device",
-                        "expert_mode_allocations",
-                    ]
-                }
-
-                vram_string = ""
-                if virtual_vram_gb > 0:
-                    vram_string = f"{compute_device};{virtual_vram_gb};{donor_device}"
-                elif expert_mode_allocations:
-                    vram_string = compute_device
-
-                full_allocation = (
-                    f"{expert_mode_allocations}#{vram_string}"
-                    if expert_mode_allocations or vram_string
-                    else ""
+            with selected(compute_device) as target:
+                allocation = fixed_allocation(
+                    target, virtual_vram_gb, donor_device, expert_mode_allocations
                 )
-
-                logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
-
-                fn = getattr(super(), cls.FUNCTION)
-                out = yield fn, args, clean_kwargs
-
-                model_to_check = None
-                if hasattr(out[0], "model"):
-                    model_to_check = out[0]
-                elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
-                    model_to_check = out[0].patcher
-
-                if model_to_check and full_allocation:
-                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
-                    register_patched_safetensor_modelpatcher(model_to_check)
-                return out
-            finally:
-                set_current_device(original_device)
+                out = yield getattr(super(), cls.FUNCTION), args, kwargs
+                return _register_split(out, allocation, legacy=True)
 
     NodeOverrideDisTorchGGUFv2.override = adapt_loader_execution(
         cls, NodeOverrideDisTorchGGUFv2.override
@@ -403,260 +262,63 @@ def override_class_with_distorch_gguf_v2(cls):
     return NodeOverrideDisTorchGGUFv2
 
 
-def override_class_with_distorch_clip(cls):
-    """DisTorch V1 wrapper for CLIP models - calls V2 backend"""
-    from . import get_current_text_encoder_device, set_current_text_encoder_device
-    from .distorch_2 import register_patched_safetensor_modelpatcher
+def _standard_loader(cls, *, encoder=False, default_device_kwarg=False):
+    from . import cuda_device_guard
 
-    class NodeOverrideDisTorchClip(cls):
-        @classmethod
-        def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
-            inputs["optional"]["virtual_vram_gb"] = (
-                "FLOAT",
-                {"default": 4.0, "min": 0.0, "max": 24.0, "step": 0.1},
-            )
-            inputs["optional"]["use_other_vram"] = ("BOOLEAN", {"default": False})
-            inputs["optional"]["expert_mode_allocations"] = (
-                "STRING",
-                {"multiline": False, "default": ""},
-            )
-            return inputs
-
-        CATEGORY = "multigpu"
-        FUNCTION = "override"
-        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch)"
-
-        def override(
-            self,
-            *args,
-            device=None,
-            expert_mode_allocations="",
-            use_other_vram=False,
-            virtual_vram_gb=0.0,
-            **kwargs,
-        ):
-            original_text_device = get_current_text_encoder_device()
-            try:
-                if device is not None:
-                    set_current_text_encoder_device(device)
-
-                # Strip MultiGPU-specific parameters before calling original function
-                clean_kwargs = {
-                    k: v
-                    for k, v in kwargs.items()
-                    if k
-                    not in [
-                        "device",
-                        "virtual_vram_gb",
-                        "use_other_vram",
-                        "expert_mode_allocations",
-                    ]
-                }
-
-                vram_string = ""
-                if virtual_vram_gb > 0:
-                    if use_other_vram:
-                        available_devices = [d for d in get_device_list() if d != "cpu"]
-                        other_devices = [d for d in available_devices if d != device]
-                        other_devices.sort(
-                            key=lambda x: int(x.split(":")[1] if ":" in x else x[-1]), reverse=False
-                        )
-                        device_string = ",".join(other_devices + ["cpu"])
-                        vram_string = f"{device};{virtual_vram_gb};{device_string}"
-                    else:
-                        vram_string = f"{device};{virtual_vram_gb};cpu"
-
-                full_allocation = (
-                    f"{expert_mode_allocations}#{vram_string}"
-                    if expert_mode_allocations or vram_string
-                    else ""
-                )
-
-                fn = getattr(super(), cls.FUNCTION)
-                out = yield fn, args, clean_kwargs
-
-                model_to_check = None
-                if hasattr(out[0], "model"):
-                    model_to_check = out[0]
-                elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
-                    model_to_check = out[0].patcher
-
-                if model_to_check and full_allocation:
-                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
-                    register_patched_safetensor_modelpatcher(model_to_check)
-                return out
-            finally:
-                set_current_text_encoder_device(original_text_device)
-
-    NodeOverrideDisTorchClip.override = adapt_loader_execution(
-        cls, NodeOverrideDisTorchClip.override
-    )
-    return NodeOverrideDisTorchClip
-
-
-def override_class_with_distorch_clip_no_device(cls):
-    """DisTorch V1 wrapper for Triple/Quad CLIP models - calls V2 backend"""
-    from . import get_current_text_encoder_device, set_current_text_encoder_device
-    from .distorch_2 import register_patched_safetensor_modelpatcher
-
-    class NodeOverrideDisTorchClipNoDevice(cls):
-        @classmethod
-        def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
-            inputs["optional"]["virtual_vram_gb"] = (
-                "FLOAT",
-                {"default": 4.0, "min": 0.0, "max": 24.0, "step": 0.1},
-            )
-            inputs["optional"]["use_other_vram"] = ("BOOLEAN", {"default": False})
-            inputs["optional"]["expert_mode_allocations"] = (
-                "STRING",
-                {"multiline": False, "default": ""},
-            )
-            return inputs
-
-        CATEGORY = "multigpu"
-        FUNCTION = "override"
-        TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch)"
-
-        def override(
-            self,
-            *args,
-            device=None,
-            expert_mode_allocations="",
-            use_other_vram=False,
-            virtual_vram_gb=0.0,
-            **kwargs,
-        ):
-            original_text_device = get_current_text_encoder_device()
-            try:
-                if device is not None:
-                    set_current_text_encoder_device(device)
-
-                # Strip MultiGPU-specific parameters before calling original function
-                clean_kwargs = {
-                    k: v
-                    for k, v in kwargs.items()
-                    if k
-                    not in [
-                        "device",
-                        "virtual_vram_gb",
-                        "use_other_vram",
-                        "expert_mode_allocations",
-                    ]
-                }
-
-                vram_string = ""
-                if virtual_vram_gb > 0:
-                    if use_other_vram:
-                        available_devices = [d for d in get_device_list() if d != "cpu"]
-                        other_devices = [d for d in available_devices if d != device]
-                        other_devices.sort(
-                            key=lambda x: int(x.split(":")[1] if ":" in x else x[-1]), reverse=False
-                        )
-                        device_string = ",".join(other_devices + ["cpu"])
-                        vram_string = f"{device};{virtual_vram_gb};{device_string}"
-                    else:
-                        vram_string = f"{device};{virtual_vram_gb};cpu"
-
-                full_allocation = (
-                    f"{expert_mode_allocations}#{vram_string}"
-                    if expert_mode_allocations or vram_string
-                    else ""
-                )
-
-                fn = getattr(super(), cls.FUNCTION)
-                out = yield fn, args, clean_kwargs
-
-                model_to_check = None
-                if hasattr(out[0], "model"):
-                    model_to_check = out[0]
-                elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
-                    model_to_check = out[0].patcher
-
-                if model_to_check and full_allocation:
-                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
-                    register_patched_safetensor_modelpatcher(model_to_check)
-                return out
-            finally:
-                set_current_text_encoder_device(original_text_device)
-
-    NodeOverrideDisTorchClipNoDevice.override = adapt_loader_execution(
-        cls, NodeOverrideDisTorchClipNoDevice.override
-    )
-    return NodeOverrideDisTorchClipNoDevice
-
-
-# Backward compatibility alias
-override_class_with_distorch = override_class_with_distorch_gguf
-
-
-# ============================================================================
-# STANDARD MULTIGPU WRAPPERS (Device selection without DisTorch)
-# ============================================================================
-
-
-def override_class(cls):
-    """Standard MultiGPU device override for UNet/VAE models"""
-    from . import cuda_device_guard, get_current_device, set_current_device
+    selected = _device_scope(encoder=encoder)
 
     class NodeOverride(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
-            return inputs
+            return _device_inputs(cls)[0]
 
         CATEGORY = "multigpu"
         FUNCTION = "override"
 
         def override(self, *args, device=None, **kwargs):
-            original_device = get_current_device()
-            try:
-                if device is not None:
-                    set_current_device(device)
-                target_device = device if device is not None else get_current_device()
-                fn = getattr(super(), cls.FUNCTION)
-                with cuda_device_guard(
-                    target_device, reason=f"{type(self).__name__}.{cls.FUNCTION}"
-                ):
-                    return (yield fn, args, kwargs)
-            finally:
-                set_current_device(original_device)
+            with selected(device) as target:
+                if default_device_kwarg:
+                    kwargs["device"] = "default"
+                # The execution adapter already guards explicit CUDA targets.
+                guard = (
+                    cuda_device_guard(target, reason=cls.FUNCTION)
+                    if device is None and not encoder
+                    else nullcontext()
+                )
+                with guard:
+                    return (yield getattr(super(), cls.FUNCTION), args, kwargs)
 
     NodeOverride.override = adapt_loader_execution(cls, NodeOverride.override)
     return NodeOverride
 
 
+def override_class(cls):
+    return _standard_loader(cls)
+
+
+def override_class_clip(cls):
+    return _standard_loader(cls, encoder=True, default_device_kwarg=True)
+
+
+def override_class_clip_no_device(cls):
+    return _standard_loader(cls, encoder=True)
+
+
 def override_class_offload(cls, *, text_encoder=False):
-    """Standard MultiGPU device override for UNet/VAE models"""
+    """Also select the text encoder for providers loading both components."""
     from . import (
         cuda_device_guard,
-        get_current_device,
         get_current_unet_offload_device,
-        set_current_device,
         set_current_unet_offload_device,
     )
+
+    selected = _device_scope()
+    select_encoder = _device_scope(encoder=True) if text_encoder else None
 
     class NodeOverride(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
+            inputs, devices = _device_inputs(cls)
             inputs["optional"]["offload_device"] = (devices, {"default": "cpu"})
             return inputs
 
@@ -664,92 +326,21 @@ def override_class_offload(cls, *, text_encoder=False):
         FUNCTION = "override"
 
         def override(self, *args, device=None, offload_device=None, **kwargs):
-            from . import get_current_text_encoder_device, set_current_text_encoder_device
-
-            original_device = get_current_device()
-            original_offload_device = get_current_unet_offload_device()
-            original_text_device = get_current_text_encoder_device() if text_encoder else None
-            try:
-                if device is not None:
-                    set_current_device(device)
-                    if text_encoder:
-                        set_current_text_encoder_device(device)
-                if offload_device is not None:
-                    set_current_unet_offload_device(offload_device)
-                target_device = device if device is not None else get_current_device()
-                fn = getattr(super(), cls.FUNCTION)
-                with cuda_device_guard(
-                    target_device, reason=f"{type(self).__name__}.{cls.FUNCTION}"
-                ):
-                    return (yield fn, args, kwargs)
-            finally:
-                set_current_device(original_device)
-                set_current_unet_offload_device(original_offload_device)
-                if text_encoder:
-                    set_current_text_encoder_device(original_text_device)
-
-    NodeOverride.override = adapt_loader_execution(cls, NodeOverride.override)
-    return NodeOverride
-
-
-def override_class_clip(cls):
-    """Standard MultiGPU device override for CLIP models (with device kwarg workaround)"""
-    from . import get_current_text_encoder_device, set_current_text_encoder_device
-
-    class NodeOverride(cls):
-        @classmethod
-        def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
-            return inputs
-
-        CATEGORY = "multigpu"
-        FUNCTION = "override"
-
-        def override(self, *args, device=None, **kwargs):
-            original_text_device = get_current_text_encoder_device()
-            try:
-                if device is not None:
-                    set_current_text_encoder_device(device)
-                kwargs["device"] = "default"
-                fn = getattr(super(), cls.FUNCTION)
-                return (yield fn, args, kwargs)
-            finally:
-                set_current_text_encoder_device(original_text_device)
-
-    NodeOverride.override = adapt_loader_execution(cls, NodeOverride.override)
-    return NodeOverride
-
-
-def override_class_clip_no_device(cls):
-    """Standard MultiGPU device override for Triple/Quad CLIP models (no device kwarg workaround)"""
-    from . import get_current_text_encoder_device, set_current_text_encoder_device
-
-    class NodeOverride(cls):
-        @classmethod
-        def INPUT_TYPES(node_cls):
-            inputs = cls.INPUT_TYPES().copy()
-            devices = get_device_list()
-            default_device = devices[1] if len(devices) > 1 else devices[0]
-            inputs["optional"] = inputs.get("optional", {}).copy()
-            inputs["optional"]["device"] = (devices, {"default": default_device})
-            return inputs
-
-        CATEGORY = "multigpu"
-        FUNCTION = "override"
-
-        def override(self, *args, device=None, **kwargs):
-            original_text_device = get_current_text_encoder_device()
-            try:
-                if device is not None:
-                    set_current_text_encoder_device(device)
-                fn = getattr(super(), cls.FUNCTION)
-                return (yield fn, args, kwargs)
-            finally:
-                set_current_text_encoder_device(original_text_device)
+            previous = get_current_unet_offload_device()
+            encoder_scope = select_encoder(device) if select_encoder else nullcontext()
+            with selected(device) as target, encoder_scope:
+                try:
+                    if offload_device is not None:
+                        set_current_unet_offload_device(offload_device)
+                    guard = (
+                        cuda_device_guard(target, reason=cls.FUNCTION)
+                        if device is None
+                        else nullcontext()
+                    )
+                    with guard:
+                        return (yield getattr(super(), cls.FUNCTION), args, kwargs)
+                finally:
+                    set_current_unet_offload_device(previous)
 
     NodeOverride.override = adapt_loader_execution(cls, NodeOverride.override)
     return NodeOverride

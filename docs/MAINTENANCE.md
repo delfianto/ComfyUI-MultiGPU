@@ -71,7 +71,7 @@ ComfyUI owns the scheduling loop for every loader, including fixed splits.
 The API audit checks that model loading, eviction, stream lookup, device
 selectors, sampling, dynamic traversal and codec methods retain their original
 identities after registration and after exercising fixed placement.
-All 65 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 69 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -126,6 +126,27 @@ unpatched encoders without a reload factory.
 
 Use `--checkpoint PATH` for a complete SD 1.x or SDXL checkpoint and
 `--vision PATH` for CLIP Vision H with `--cpu-donor --aimdo` in the API audit.
+
+### Loader wrappers and memory management audit
+
+Standard CLIP and model loaders share a factory. Legacy CLIP and GGUF loaders
+share the original widget order and donor syntax. All variants copy only the
+input maps they extend, restore device selection on exit and use the same
+execution adapter for synchronous and asynchronous providers. GGUF keeps its
+provider patcher. With a CPU donor, the GGUF v2 factory also accepts
+`expert_mode_allocations=auto` to skip fixed placement.
+
+The installed ComfyUI 0.50 implementation determines which memory operations
+the fork can delegate.
+
+| Operation | Owner and reason |
+| --- | --- |
+| Scheduling and routine eviction | Core `load_models_gpu` and `free_memory` already handle model dependencies, available memory and active models. |
+| Explicit cache clearing | The compatibility helper collects Python garbage and calls core `soft_empty_cache` once. Core selects the backend. Manual queue reset helpers remain available to callers and stay outside the loading path. |
+| Diagnostics | Memory reports share a snapshot from core device queries and host RAM statistics. The log retains the latest 256 samples across all identifiers. The old GGUF hash and allocation store had no callers. |
+| Fixed placement estimates | Core `module_size` sums state dictionary entries. The fork counts distinct parameters for planning and measures underlying storage by device for residency, including packed metadata and buffer views. |
+| Donor GPU pressure | Core indexes a loaded model by its load device. Explicit splits additionally reserve space on donors and check cross-device residents after core eviction. Physical dual-GPU validation remains outstanding. |
+| Partial eviction | The fork preserves fixed placement and skips patched layers, including a root layer whose patch key is simply `weight` or `bias`. Core can still fully detach the model. |
 
 ### Scope of core integrations
 

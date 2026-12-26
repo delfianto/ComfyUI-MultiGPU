@@ -77,6 +77,7 @@ def offload_compute_layers(patcher, device_to, memory_to_free):
     for name, layer, _, _ in reversed(blocks):
         if moved >= memory_to_free:
             break
+        prefix = f"{name}." if name else ""
         if (
             not getattr(layer, "comfy_patched_weights", False)
             or not hasattr(layer, "comfy_cast_weights")
@@ -88,8 +89,7 @@ def offload_compute_layers(patcher, device_to, memory_to_free):
             or next(layer.children(), None) is not None
             or any(id(p) in shared for p in layer.parameters())
             or any(
-                f"{name}.{key}" in patcher.patches
-                or f"{name}.{key}" in patcher.weight_wrapper_patches
+                prefix + key in patcher.patches or prefix + key in patcher.weight_wrapper_patches
                 for key in layer._parameters
             )
         ):

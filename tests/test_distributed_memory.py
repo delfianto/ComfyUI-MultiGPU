@@ -1,8 +1,9 @@
 """Mixed-storage reservation and donor-GPU eviction regressions."""
 
+import sys
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import torch
 from test_regressions import load_module
@@ -58,6 +59,50 @@ class DistributedMemoryTests(unittest.TestCase):
         moves[0].assert_called_once_with("cpu")
         for move in moves[1:]:
             move.assert_not_called()
+
+    def test_root_layer_with_adapter_is_not_partially_evicted(self):
+        device = torch.device("cuda:0")
+        layer = torch.nn.Linear(2, 2)
+        setattr(layer, "comfy_cast_weights", False)
+        setattr(layer, "comfy_patched_weights", True)
+        layer.to = Mock()
+        plan = {"device_assignments": {"cuda:0": [("", layer, "Linear", 24)]}}
+        patcher = SimpleNamespace(
+            model=layer,
+            load_device=device,
+            patches={"weight": []},
+            weight_wrapper_patches={},
+            _distorch_cached_assignments=plan,
+        )
+        with patch.object(self.module, "resident_storage_bytes", return_value={device: 24}):
+            self.assertEqual(self.module.offload_compute_layers(patcher, "cpu", 1), 0)
+        layer.to.assert_not_called()
+
+    def test_diagnostics_bound_unique_callers_and_delegate_cache_clear(self):
+        mm = Mock()
+        modules = {
+            "comfy": SimpleNamespace(model_management=mm),
+            "comfy.model_management": mm,
+            "server": Mock(),
+            "psutil": Mock(),
+        }
+        with patch.dict(sys.modules, modules):
+            memory = load_module("model_management_mgpu")
+            devices = load_module("device_utils")
+            with (
+                patch.object(memory, "logger"),
+                patch.object(memory, "_capture_memory_snapshot", return_value={"cpu": (1, 2)}),
+            ):
+                for i in range(300):
+                    memory.multigpu_memory_log(str(i), "sample")
+                memory.multigpu_memory_log("print_summary", "")
+                self.assertEqual(len(memory._MEMORY_HISTORY), 256)
+                self.assertEqual(memory._MEMORY_HISTORY[0][0], "44")
+            mm.soft_empty_cache.assert_not_called()
+            with patch.object(devices.gc, "collect"):
+                devices.soft_empty_cache_multigpu()
+            mm.soft_empty_cache.assert_called_once_with()
+            modules["server"].PromptServer.instance.prompt_queue.set_flag.assert_not_called()
 
     def test_real_tied_parameters_and_buffer_views_count_one_storage(self):
         model = torch.nn.Module()
