@@ -7,12 +7,12 @@ MODES = ("merged", "runtime", "auto", "native")
 
 def lora_mode_input():
     return list(MODES), {
-        "default": "merged",
-        "tooltip": "Fixed splits only. Merged applies patches at load. Runtime applies them at execution. Auto uses runtime for packed and FP8 weights. Native merges on compute and uses runtime on eligible donor layers.",
+        "default": "auto",
+        "tooltip": "Fixed splits only. Auto uses runtime patches for packed quantized and FP8 weights and merges FP16/BF16 weights. Merged applies all patches at load. Runtime applies eligible patches per forward pass. Native merges on compute and uses runtime on eligible donor layers.",
     }
 
 
-def resolve_mode(mode="merged", *, force=False):
+def resolve_mode(mode="auto", *, force=False):
     if mode not in MODES:
         raise ValueError(f"Unknown LoRA mode {mode!r}")
     return "merged" if force else mode

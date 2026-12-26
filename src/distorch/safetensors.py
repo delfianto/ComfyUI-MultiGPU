@@ -13,6 +13,7 @@ import comfy.utils
 import torch
 
 from ..runtime.devices import get_device_list
+from ..runtime.p2p import p2p_registry
 from .donor_memory import (
     fixed_partial_unload,
     reserve_devices,
@@ -39,6 +40,8 @@ def _bind_placement(patcher):
 
 def _clone_placement(parent, clone):
     clone._distorch_v2_meta = parent._distorch_v2_meta.copy()
+    if getattr(parent, "is_clip", False):
+        clone.is_clip = True
     _bind_placement(clone)
 
 
@@ -231,12 +234,21 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
     compute_device = virtual_vram_str.split(";")[0] if virtual_vram_str else "cuda:0"
     logger.debug(f"[MultiGPU DisTorch V2] Compute Device: {compute_device}")
 
+    raw_block_list = model_patcher._load_list()
+    exact_byte_quotas: dict[str, float] | None = None
+
     if not distorch_alloc:
-        distorch_alloc = calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str)
+        distorch_alloc, exact_byte_quotas = _vvram_allocation_with_quotas(
+            model_patcher, virtual_vram_str
+        )
     elif any(c in distorch_alloc.lower() for c in ["g", "m", "k", "b"]):
-        distorch_alloc = calculate_fraction_from_byte_expert_string(model_patcher, distorch_alloc)
+        distorch_alloc, exact_byte_quotas = _byte_allocation_with_quotas(
+            model_patcher, distorch_alloc, raw_block_list=raw_block_list
+        )
     elif "%" in distorch_alloc:
-        distorch_alloc = calculate_fraction_from_ratio_expert_string(model_patcher, distorch_alloc)
+        distorch_alloc, exact_byte_quotas = _ratio_allocation_with_quotas(
+            model_patcher, distorch_alloc, raw_block_list=raw_block_list
+        )
 
     all_devices = get_device_list()
     present_devices = {item.split(",")[0] for item in distorch_alloc.split(";") if "," in item}
@@ -257,13 +269,38 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
         dev_name, fraction = allocation.split(",")
         fraction = float(fraction)
         total_mem_bytes = mm.get_total_memory(torch.device(dev_name))
-        alloc_gb = (total_mem_bytes * fraction) / (1024**3)
+        alloc_bytes = (
+            exact_byte_quotas[dev_name]
+            if exact_byte_quotas is not None and dev_name in exact_byte_quotas
+            else float(total_mem_bytes) * fraction
+        )
+        alloc_gb = alloc_bytes / (1024**3)
         device_ratios_distorch[dev_name] = alloc_gb
         device_table[dev_name] = {
             "fraction": fraction,
             "total_gb": total_mem_bytes / (1024**3),
             "alloc_gb": alloc_gb,
+            "alloc_bytes": alloc_bytes,
         }
+
+    if compute_device.startswith("cuda:"):
+        src_idx = int(compute_device.split(":", 1)[1])
+        for dev_name, meta in device_table.items():
+            if (
+                dev_name != compute_device
+                and dev_name.startswith("cuda:")
+                and meta["alloc_bytes"] > 0
+            ):
+                dst_idx = int(dev_name.split(":", 1)[1])
+                has_p2p = p2p_registry.can_access_peer(src_idx, dst_idx)
+                p2p_note = (
+                    "direct peer access"
+                    if has_p2p
+                    else "no peer access (transfers staged via host memory)"
+                )
+                logger.info(
+                    f"[MultiGPU DisTorch V2] CUDA P2P {compute_device} <-> {dev_name}: {p2p_note}"
+                )
 
     logger.info(eq_line)
     logger.info("    DisTorch2 Model Device Allocations")
@@ -299,7 +336,6 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
 
     block_summary = {}
     memory_by_type = defaultdict(int)
-    raw_block_list = model_patcher._load_list()
     total_memory = sum(unpack_load_item(x)[0] for x in raw_block_list)
     min_block_threshold = total_memory * 0.0001
     logger.debug(f"[MultiGPU DisTorch V2] Total model memory: {total_memory} bytes")
@@ -359,7 +395,7 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
 
     device_assignments = {device: [] for device in device_ratios_distorch}
     donor_devices = list(sorted_devices)
-    donor_quotas = {dev: device_table[dev]["alloc_gb"] * (1024**3) for dev in donor_devices}
+    donor_quotas = {dev: float(device_table[dev]["alloc_bytes"]) for dev in donor_devices}
 
     if is_clip and compute_device in donor_quotas and head_memory > 0:
         donor_quotas[compute_device] = max(0, donor_quotas[compute_device] - head_memory)
@@ -419,11 +455,11 @@ def parse_memory_string(mem_str):
     return num
 
 
-def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
-    """Convert byte allocation string (e.g. 'cuda:1,4gb;cpu,*') to fractional VRAM allocation string."""
-    raw_block_list = model_patcher._load_list()
-    total_model_memory = sum(unpack_load_item(x)[0] for x in raw_block_list)
-    remaining_model_bytes = total_model_memory
+def _byte_allocation_with_quotas(model_patcher, byte_str, *, raw_block_list=None):
+    """Convert byte allocation string (e.g. 'cuda:1,4gb;cpu,*') into exact byte quotas and fractional representation."""
+    blocks = model_patcher._load_list() if raw_block_list is None else raw_block_list
+    total_model_memory = sum(unpack_load_item(x)[0] for x in blocks)
+    remaining_model_bytes = float(total_model_memory)
 
     parsed_allocations = []
     wildcard_device = "cpu"
@@ -436,9 +472,9 @@ def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
             wildcard_device = dev_name
         else:
             byte_val = parse_memory_string(val_str)
-            parsed_allocations.append({"device": dev_name, "bytes": byte_val})
+            parsed_allocations.append({"device": dev_name, "bytes": float(byte_val)})
 
-    final_byte_allocations = defaultdict(int)
+    final_byte_allocations: dict[str, float] = defaultdict(float)
 
     for alloc in parsed_allocations:
         dev = alloc["device"]
@@ -446,7 +482,7 @@ def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
         bytes_to_assign = min(requested_bytes, remaining_model_bytes)
 
         if bytes_to_assign > 0:
-            final_byte_allocations[dev] = bytes_to_assign
+            final_byte_allocations[dev] += bytes_to_assign
             remaining_model_bytes -= bytes_to_assign
             logger.info(
                 f"[MultiGPU DisTorch V2] Assigning {bytes_to_assign / (1024**2):.2f}MB of model to {dev} (requested {requested_bytes / (1024**2):.2f}MB)."
@@ -469,15 +505,20 @@ def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
         total_device_vram = mm.get_total_memory(torch.device(dev))
         if total_device_vram > 0:
             fraction = bytes_alloc / total_device_vram
-            allocation_parts.append(f"{dev},{fraction:.4f}")
+            allocation_parts.append(f"{dev},{fraction:.10f}")
 
-    return ";".join(allocation_parts)
+    return ";".join(allocation_parts), dict(final_byte_allocations)
 
 
-def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
-    """Convert ratio allocation string (e.g. 'cuda:0,25%;cpu,75%') to fractional VRAM allocation string."""
-    raw_block_list = model_patcher._load_list()
-    total_model_memory = sum(unpack_load_item(x)[0] for x in raw_block_list)
+def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
+    """Convert byte allocation string (e.g. 'cuda:1,4gb;cpu,*') to fractional VRAM allocation string."""
+    return _byte_allocation_with_quotas(model_patcher, byte_str)[0]
+
+
+def _ratio_allocation_with_quotas(model_patcher, ratio_str, *, raw_block_list=None):
+    """Convert ratio allocation string (e.g. 'cuda:0,25%;cpu,75%') into exact byte quotas and fractional representation."""
+    blocks = model_patcher._load_list() if raw_block_list is None else raw_block_list
+    total_model_memory = sum(unpack_load_item(x)[0] for x in blocks)
 
     raw_ratios = {}
     for allocation in ratio_str.split(";"):
@@ -488,23 +529,26 @@ def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
         raw_ratios[dev_name] = value
 
     total_ratio_parts = sum(raw_ratios.values())
+    if total_ratio_parts <= 0:
+        raise ValueError(f"Ratio allocation string must have positive sum: {ratio_str!r}")
     allocation_parts = []
+    quotas: dict[str, float] = {}
 
     for dev, ratio_val in raw_ratios.items():
         bytes_of_model_for_device = (ratio_val / total_ratio_parts) * total_model_memory
+        quotas[dev] = bytes_of_model_for_device
         total_vram_of_device = mm.get_total_memory(torch.device(dev))
         if total_vram_of_device > 0:
             required_fraction = bytes_of_model_for_device / total_vram_of_device
-            allocation_parts.append(f"{dev},{required_fraction:.4f}")
+            allocation_parts.append(f"{dev},{required_fraction:.10f}")
 
     ratio_values = [str(v) for v in raw_ratios.values()]
     ratio_string = ":".join(ratio_values)
     normalized_pcts = [(v / total_ratio_parts) * 100 for v in raw_ratios.values()]
 
-    put_parts = []
-    for i, dev_name in enumerate(raw_ratios.keys()):
-        put_parts.append(f"{int(normalized_pcts[i])}% on {dev_name}")
-
+    put_parts = [
+        f"{int(normalized_pcts[i])}% on {dev_name}" for i, dev_name in enumerate(raw_ratios)
+    ]
     if len(put_parts) == 1:
         put_part = put_parts[0]
     elif len(put_parts) == 2:
@@ -516,11 +560,16 @@ def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
         f"[MultiGPU DisTorch V2] Ratio(%) Mode - {ratio_str} -> {ratio_string} ratio, put {put_part}"
     )
 
-    return ";".join(allocation_parts)
+    return ";".join(allocation_parts), quotas
 
 
-def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
-    """Calculate virtual VRAM allocation string for distributed safetensor loading."""
+def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
+    """Convert ratio allocation string (e.g. 'cuda:0,25%;cpu,75%') to fractional VRAM allocation string."""
+    return _ratio_allocation_with_quotas(model_patcher, ratio_str)[0]
+
+
+def _vvram_allocation_with_quotas(model_patcher, virtual_vram_str):
+    """Calculate virtual VRAM fractional string and exact byte quotas."""
     recipient_device, vram_amount, donors = virtual_vram_str.split(";")
     virtual_vram_gb = float(vram_amount)
 
@@ -534,7 +583,8 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
     logger.info(fmt_assign.format("Object", "Role", "Original(GB)", "Total(GB)", "Virt(GB)"))
     logger.info(dash_line)
 
-    recipient_vram = mm.get_total_memory(torch.device(recipient_device)) / (1024**3)
+    recipient_total_bytes = mm.get_total_memory(torch.device(recipient_device))
+    recipient_vram = recipient_total_bytes / (1024**3)
     recipient_virtual = recipient_vram + virtual_vram_gb
 
     logger.info(
@@ -548,36 +598,39 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
     )
 
     ram_donors = list(donors.split(","))
-    remaining_vram_needed = virtual_vram_gb
+    remaining_vram_needed_bytes = virtual_vram_gb * (1024**3)
 
-    donor_device_info = {}
-    donor_allocations = {}
+    donor_total_bytes_map: dict[str, int] = {}
+    donor_byte_allocations: dict[str, float] = {}
 
     for donor in ram_donors:
-        donor_vram = mm.get_total_memory(torch.device(donor)) / (1024**3)
-        donation = min(remaining_vram_needed, donor_vram)
-        donor_virtual = donor_vram - donation
-        remaining_vram_needed -= donation
-        donor_allocations[donor] = donation
-
-        donor_device_info[donor] = (donor_vram, donor_virtual)
+        d_total_bytes = mm.get_total_memory(torch.device(donor))
+        donor_vram = d_total_bytes / (1024**3)
+        donation_bytes = min(remaining_vram_needed_bytes, float(d_total_bytes))
+        donation_gb = donation_bytes / (1024**3)
+        donor_virtual = donor_vram - donation_gb
+        remaining_vram_needed_bytes -= donation_bytes
+        donor_byte_allocations[donor] = donation_bytes
+        donor_total_bytes_map[donor] = d_total_bytes
         logger.info(
             fmt_assign.format(
                 donor,
                 "donor",
                 f"{donor_vram:.2f}GB",
                 f"{donor_virtual:.2f}GB",
-                f"-{donation:.2f}GB",
+                f"-{donation_gb:.2f}GB",
             )
         )
 
     logger.info(dash_line)
 
     model = model_patcher.model if hasattr(model_patcher, "model") else model_patcher
-    total_memory = model_parameter_bytes(model)
+    total_memory = float(model_parameter_bytes(model))
+    virtual_vram_bytes = virtual_vram_gb * (1024**3)
 
     model_size_gb = total_memory / (1024**3)
-    new_model_size_gb = max(0, model_size_gb - virtual_vram_gb)
+    new_on_recipient_bytes = max(0.0, total_memory - virtual_vram_bytes)
+    new_model_size_gb = new_on_recipient_bytes / (1024**3)
 
     logger.info(
         fmt_assign.format(
@@ -598,15 +651,23 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
             f"[MultiGPU DisTorch V2] To prevent an OOM error, set 'virtual_vram_gb' to at least {required_offload_gb:.2f}.\n\n"
         )
 
-    new_on_recipient = max(0, model_size_gb - virtual_vram_gb)
-
+    quotas: dict[str, float] = {recipient_device: new_on_recipient_bytes}
     allocation_parts = []
-    recipient_percent = new_on_recipient / recipient_vram
-    allocation_parts.append(f"{recipient_device},{recipient_percent:.4f}")
+    recipient_percent = (
+        new_on_recipient_bytes / recipient_total_bytes if recipient_total_bytes > 0 else 0.0
+    )
+    allocation_parts.append(f"{recipient_device},{recipient_percent:.10f}")
 
     for donor in ram_donors:
-        donor_vram = donor_device_info[donor][0]
-        donor_percent = donor_allocations[donor] / donor_vram
-        allocation_parts.append(f"{donor},{donor_percent:.4f}")
+        d_total = donor_total_bytes_map[donor]
+        d_bytes = donor_byte_allocations[donor]
+        quotas[donor] = d_bytes
+        donor_percent = d_bytes / d_total if d_total > 0 else 0.0
+        allocation_parts.append(f"{donor},{donor_percent:.10f}")
 
-    return ";".join(allocation_parts)
+    return ";".join(allocation_parts), quotas
+
+
+def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
+    """Calculate virtual VRAM allocation string for distributed safetensor loading."""
+    return _vvram_allocation_with_quotas(model_patcher, virtual_vram_str)[0]

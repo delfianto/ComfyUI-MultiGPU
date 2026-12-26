@@ -166,7 +166,7 @@ class AusBossFlashVSRUpscaleDisTorch2MultiGPU(AusBossFlashVSRUpscaleMultiGPU):
         optional["compute_device"] = (devices, {"default": default_dev})
         optional["virtual_vram_gb"] = (
             "FLOAT",
-            {"default": 2.0, "min": 0.0, "max": 128.0, "step": 0.1},
+            {"default": 0.0, "min": 0.0, "max": 128.0, "step": 0.1},
         )
         optional["donor_device"] = (devices, {"default": "cpu"})
         optional["expert_mode_allocations"] = (
@@ -177,7 +177,7 @@ class AusBossFlashVSRUpscaleDisTorch2MultiGPU(AusBossFlashVSRUpscaleMultiGPU):
                 "tooltip": "Optional expert DisTorch2 allocation string for FlashVSR 1.3B.",
             },
         )
-        optional["eject_models"] = ("BOOLEAN", {"default": True})
+        optional["eject_models"] = ("BOOLEAN", {"default": False})
         base["optional"] = optional
         return base
 
@@ -189,10 +189,10 @@ class AusBossFlashVSRUpscaleDisTorch2MultiGPU(AusBossFlashVSRUpscaleMultiGPU):
         cls,
         *_args,
         compute_device=None,
-        virtual_vram_gb=2.0,
+        virtual_vram_gb=0.0,
         donor_device="cpu",
         expert_mode_allocations="",
-        eject_models=True,
+        eject_models=False,
         **_kwargs,
     ):
         settings = (
@@ -208,10 +208,10 @@ class AusBossFlashVSRUpscaleDisTorch2MultiGPU(AusBossFlashVSRUpscaleMultiGPU):
         self,
         *args,
         compute_device=None,
-        virtual_vram_gb=2.0,
+        virtual_vram_gb=0.0,
         donor_device="cpu",
         expert_mode_allocations="",
-        eject_models=True,
+        eject_models=False,
         **kwargs,
     ):
         _, default_dev = _default_device()

@@ -47,7 +47,7 @@ python ci/check_core_api.py /path/to/ComfyUI --dual-gpu
 Optional real-weight probes accepted by `ci/check_core_api.py` (never downloads weights):
 
 - `--checkpoint PATH` — SD 1.5 or SDXL native vs MultiGPU output parity and independent component placement
-- `--vision PATH` — standalone CLIP Vision H embedding cosine similarity across GPU, CPU split, and CPU
+- `--vision PATH` — standalone and embedded-checkpoint (`ImageOnlyCheckpointLoader*`, `unCLIPCheckpointLoader*`) CLIP Vision H embedding cosine similarity across GPU, CPU split, and CPU
 - `--upscale-model PATH` — Spandrel `UpscaleModelLoaderMultiGPU` GPU vs CPU parity
 - `--model-patch PATH` — `ModelPatchLoaderDisTorch2MultiGPU` dynamic vs CPU donor split
 - `--kandinsky-sr2 PATH --kandinsky-vae PATH` — `KandinskyImageSR2Loader` DynamicVRAM vs CPU donor parity
@@ -124,7 +124,7 @@ In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `Comfy
 | Core API & identity audit | ComfyUI 0.50.0 (`comfy.sd`, `model_management`, `model_patcher`, `comfy_aimdo`, `comfy_kitchen`) | Core functions keep original identities; all 52 core/`comfy_extras` schemas match native required widgets and return types. |
 | Modern INT8 ConvRot CLIP encoders | `krea2` (`qwen3-vl-4b`), `fibo2` (`qwen3-vl-4b`), `moss_image` (`qwen3.5-9b`), `qwen_image` (`qwen3-vl-8b`), `ideogram4` (`qwen3-vl-8b`) | DynamicVRAM vs 1.0 GiB CPU donor split passed across all 5 encoders (`cosine similarity >= 0.99999`). |
 | Modern INT8 ConvRot UNET diffusion | `krea2-raw`, `moss-image-base`, `fibo2-dev`, `qwen-image-2.1-base`, `anima-anisee-aesthetic-v2.0` | DynamicVRAM (`auto`) vs 1.0 GiB CPU donor layer residency and forward parity passed on all 5 families. |
-| Checkpoints & CLIP Vision | SD 1.5 (`DreamShaper v8`), SDXL Base 1.0, `clip-vision-h.safetensors`, `ImageOnly` & `unCLIP` wrappers | Exact native CLIP/VAE parity; independent component placement passed; CLIP Vision H cosine similarity `> 0.999999` across GPU, 0.5 GiB CPU split, and CPU. |
+| Checkpoints & CLIP Vision | SD 1.5 (`DreamShaper v8`), SDXL Base 1.0, standalone & embedded `clip-vision-h.safetensors` (`ImageOnly` & `unCLIP` wrappers) | Exact native CLIP/VAE parity; independent component placement passed; standalone & embedded CLIP Vision H cosine similarity `> 0.9999` across GPU, CPU donor split, and CPU (`float32` promotion). |
 | Kandinsky ImageSR 2.0 | `kandinsky-imagesr-2.0-int8-convrot.safetensors` + `ae.safetensors` | 2x image super-resolution parity between DynamicVRAM and 1.0 GiB CPU donor split (`max_diff = 0.000000`). |
 | Ecosystem detector & VAE providers | `bbox/face_yolov8n_v2.pt` (`UltralyticsDetectorProviderMultiGPU`), `ae.safetensors` (`VAEUtils_CustomVAELoaderMultiGPU` & `VAELoaderKJMultiGPU`) | YOLO detection verified on `cuda:0` (1.8 ms) vs `cpu` (14.9 ms); `VAEUtils` `disable_offload=True` `offload_device` sync and `VAELoaderKJ` device placement passed. |
 | Specialty upscalers, flow & patches | `remacri.safetensors` (`UpscaleModelLoader`), `supir-v0f-fp16.safetensors` (`ModelPatchLoader`), synthetic V3 `RAFT` & `RIFE IFNet` | `remacri` GPU vs CPU `max_diff = 0.002408`; SUPIR CPU/dynamic/1.0 GiB split passed; RAFT & RIFE cross-device routing passed. |
@@ -134,7 +134,7 @@ In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `Comfy
 ### Known untested / deferred boundaries
 
 - **Physical secondary-GPU regression**: Cross-GPU donor runs (`cuda:0` + `cuda:1`) for the newest V3 specialty and provider wrappers are covered by virtual-device unit tests (`tests/test_specialty_loaders.py`, `tests/test_providers.py`) and await replacement of the secondary GPU for live multi-card inference.
-- **Uninstalled optional weights/packs**: Checkpoints with embedded CLIP Vision weights, uninstalled specialty weights (DA3, MoGe, BiRefNet, SAM3D Body, standalone AudioEncoder), and uninstalled optional packs (`ComfyUI-WanVideoWrapper`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`) are schema- and mock-verified in unit tests rather than live inference.
+- **Uninstalled optional weights/packs**: Uninstalled specialty weights (DA3, MoGe, BiRefNet, SAM3D Body, standalone AudioEncoder) and uninstalled optional packs (`ComfyUI-WanVideoWrapper`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`) are schema- and mock-verified in unit tests rather than live inference.
 - **Packs intentionally not wrapped**: `ComfyUI-SeedVR2_VideoUpscaler` already ships native multi-GPU `device`, `offload_device`, and `blocks_to_swap` controls; `ComfyUI-RH-DLSS5` / `ComfyUI-DLSS5-Enhancer` execute external Wine/Vulkan/NVNGX RTX-40 binaries outside PyTorch tensor placement.
 
 ---

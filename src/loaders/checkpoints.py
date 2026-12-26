@@ -19,11 +19,13 @@ def _place(value, target, allocation, config, *, encoder=False):
     value = route_output(value, target)
     if allocation:
         patcher = getattr(value, "patcher", value)
+        if encoder:
+            patcher.is_clip = True
         patcher._distorch_v2_meta = {
             "full_allocation": allocation,
             "lora_mode": config["lora_mode"],
             "high_precision_loras": config.get("high_precision_loras", True),
-            "eject_models": False if encoder else config.get("eject_models", True),
+            "eject_models": False if encoder else config.get("eject_models", False),
         }
         register_patched_safetensor_modelpatcher(patcher)
     return value
@@ -34,7 +36,7 @@ def load_checkpoint_with_placement(ckpt_path, device_config, distorch_config=Non
     from .. import cuda_device_guard
 
     config = dict(distorch_config or {})
-    config["lora_mode"] = resolve_mode(config.get("lora_mode", "merged"))
+    config["lora_mode"] = resolve_mode(config.get("lora_mode", "auto"))
     unet = torch.device(device_config["unet_device"])
     clip = torch.device(device_config["clip_device"])
     vae = torch.device(device_config["vae_device"])
@@ -119,13 +121,13 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
                 "unet_compute_device": (devices, {"default": compute_device}),
                 "unet_virtual_vram_gb": (
                     "FLOAT",
-                    {"default": 4.0, "min": 0.0, "max": 128.0, "step": 0.1},
+                    {"default": 0.0, "min": 0.0, "max": 128.0, "step": 0.1},
                 ),
                 "unet_donor_device": (devices, {"default": "cpu"}),
                 "clip_compute_device": (devices, {"default": "cpu"}),
                 "clip_virtual_vram_gb": (
                     "FLOAT",
-                    {"default": 2.0, "min": 0.0, "max": 128.0, "step": 0.1},
+                    {"default": 0.0, "min": 0.0, "max": 128.0, "step": 0.1},
                 ),
                 "clip_donor_device": (devices, {"default": "cpu"}),
                 "vae_device": (devices, {"default": compute_device}),
@@ -134,7 +136,7 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
                 "unet_expert_mode_allocations": ("STRING", {"multiline": False, "default": ""}),
                 "clip_expert_mode_allocations": ("STRING", {"multiline": False, "default": ""}),
                 "high_precision_loras": ("BOOLEAN", {"default": True}),
-                "eject_models": ("BOOLEAN", {"default": True}),
+                "eject_models": ("BOOLEAN", {"default": False}),
                 "lora_mode": lora_mode_input(),
             },
         }
@@ -157,8 +159,8 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
         unet_expert_mode_allocations="",
         clip_expert_mode_allocations="",
         high_precision_loras=True,
-        eject_models=True,
-        lora_mode="merged",
+        eject_models=False,
+        lora_mode="auto",
     ):
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         device_config = {

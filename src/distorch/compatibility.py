@@ -61,4 +61,12 @@ def static_output(outputs):
         for attr in ("cond_stage_model", "first_stage_model", "model"):
             if getattr(owner, attr, None) is patcher.model:
                 setattr(owner, attr, delegate.model)
+    first_stage = getattr(owner, "first_stage_model", None)
+    vae_dtype = getattr(owner, "vae_dtype", None)
+    if (
+        first_stage is not None
+        and vae_dtype is not None
+        and callable(getattr(first_stage, "to", None))
+    ):
+        first_stage.to(vae_dtype)
     return outputs

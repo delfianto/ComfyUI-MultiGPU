@@ -78,6 +78,111 @@ class DistributedMemoryTests(unittest.TestCase):
             self.assertEqual(self.module.offload_compute_layers(patcher, "cpu", 1), 0)
         layer.to.assert_not_called()
 
+    def test_partial_offload_accepts_cast_capable_layer_without_bias_parameter(self):
+        class LazyBiasCastLinear(torch.nn.Module):
+            comfy_cast_weights = True
+            comfy_patched_weights = True
+
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.ones(2, 2))
+
+            @property
+            def bias(self):
+                return None
+
+        device = torch.device("cuda:0")
+        model = torch.nn.Sequential(LazyBiasCastLinear(), LazyBiasCastLinear())
+        layers = list(model.children())
+        move_0 = Mock()
+        move_1 = Mock()
+        layers[0].to = move_0
+        layers[1].to = move_1
+        plan = {
+            "device_assignments": {
+                "cuda:0": [
+                    ("0", layers[0], "LazyBiasCastLinear", 16),
+                    ("1", layers[1], "LazyBiasCastLinear", 16),
+                ]
+            }
+        }
+        patcher = SimpleNamespace(
+            model=model,
+            load_device=device,
+            patches={},
+            weight_wrapper_patches={},
+            _distorch_cached_assignments=plan,
+        )
+        sizes = iter((32, 16))
+        with patch.object(
+            self.module,
+            "resident_storage_bytes",
+            side_effect=lambda m: {device: next(sizes) if m is model else 16},
+        ):
+            self.assertEqual(self.module.offload_compute_layers(patcher, "cpu", 8), 16)
+        move_1.assert_called_once_with("cpu")
+        move_0.assert_not_called()
+        self.assertTrue(layers[1].comfy_cast_weights)
+
+    def test_planner_preserves_sub_megabyte_byte_quotas_and_logs_cross_gpu_p2p(self):
+        mm = SimpleNamespace(
+            get_total_memory=lambda dev: (
+                16 * 1024**3 if str(dev).startswith("cuda:") else 64 * 1024**3
+            )
+        )
+        comfy_mod = SimpleNamespace(
+            float=SimpleNamespace(),
+            model_management=mm,
+            utils=SimpleNamespace(),
+        )
+        p2p = SimpleNamespace(can_access_peer=Mock(return_value=False))
+        devices_mod = SimpleNamespace(get_device_list=lambda: ["cpu", "cuda:0", "cuda:1"])
+        with patch.dict(
+            sys.modules,
+            {
+                "comfy": comfy_mod,
+                "comfy.float": comfy_mod.float,
+                "comfy.model_management": mm,
+                "comfy.utils": comfy_mod.utils,
+                "mgpu_regression.runtime.devices": devices_mod,
+                "mgpu_regression.runtime.p2p": SimpleNamespace(p2p_registry=p2p),
+            },
+        ):
+            st = load_module("distorch.safetensors")
+
+            class CastLeaf(torch.nn.Module):
+                comfy_cast_weights = True
+                bias = None
+
+            leaf_a = CastLeaf()
+            leaf_b = CastLeaf()
+            block_bytes = 512 * 1024  # 0.5 MiB each (previously truncated to 0.0000 on 64 GiB RAM)
+            load_list = Mock(
+                return_value=[
+                    (block_bytes, block_bytes, "embed_tokens", leaf_a, []),
+                    (block_bytes, block_bytes, "layers.0", leaf_b, []),
+                ]
+            )
+
+            class DummyPatcher:
+                pass
+
+            patcher = SimpleNamespace(_load_list=load_list, is_clip=True)
+            clone = DummyPatcher()
+            st._clone_placement(
+                SimpleNamespace(_distorch_v2_meta={"full_allocation": "cpu,1#cpu"}, is_clip=True),
+                clone,
+            )
+            self.assertTrue(getattr(clone, "is_clip", False))
+
+            plan = st.analyze_safetensor_loading(patcher, "cuda:1,512k;cpu,*#cuda:0", is_clip=True)
+            # _load_list() is fetched once instead of re-walking the module tree.
+            load_list.assert_called_once_with()
+            # Head block stays pinned on cuda:0 because is_clip=True; layers.0 fits in cuda:1's exact 512 KiB quota!
+            self.assertEqual(plan["block_assignments"]["embed_tokens"], "cuda:0")
+            self.assertEqual(plan["block_assignments"]["layers.0"], "cuda:1")
+            p2p.can_access_peer.assert_called_once_with(0, 1)
+
     def test_diagnostics_bound_unique_callers_and_delegate_cache_clear(self):
         mm = Mock()
         modules = {

@@ -184,7 +184,7 @@ flowchart TD
 
 Explicit DisTorch2 splits, `cpu` targets, and secondary GPUs without an initialized `comfy-aimdo` context require a static `ModelPatcher` rather than a `DynamicVRAM` patcher. When a loader supports `disable_dynamic=True`, the DisTorch2 factory passes it directly. Otherwise:
 
-- If the returned dynamic patcher is **pristine** (`cached_patcher_init is None`, `patches` empty, `loaded_size() == 0` — common in specialty V3 loaders), `static_patcher()` clones the unloaded module directly into a static `CoreModelPatcher` in memory with zero extra disk I/O.
+- If the returned dynamic patcher is **pristine** (`cached_patcher_init is None`, `patches` empty, `loaded_size() == 0` — common in specialty V3 loaders), `static_patcher()` clones the unloaded module directly into a static `CoreModelPatcher` in memory with zero extra disk I/O. When a dynamic `VAE` is converted to static or retargeted to `cpu`, `static_output()` and `route_output()` also synchronize automatic `vae_dtype` and cast lazy `first_stage_model` weights to `vae_dtype` so non-dynamic execution never mismatches `bfloat16` activations against raw `float16` checkpoint storage.
 - If the patcher already carries a reload factory (`get_non_dynamic_delegate`), `static_output()` invokes ComfyUI's native delegate to construct a clean static patcher.
 
 ---
@@ -206,15 +206,15 @@ flowchart LR
 ### Key technical invariants
 
 - **Physical byte accounting (`memory_math.py`)**: Naive `state_dict()` summing double-counts tied weights (such as LLM input/output embeddings), evaluates `weight_norm` parametrizations prematurely, and misses quantization scale tensors on `comfy_kitchen` INT8/INT4 ConvRot `QuantizedTensor` objects. `memory_math` tracks unique underlying storage pointers (`data_ptr` / untyped storage identity) and includes packed scale/zero-point metadata bytes without dequantizing tensors.
-- **Cast-capable leaf eligibility (`safetensors.py`)**: Only modules using ComfyUI's cast-aware operations (`comfy_cast_weights=True`, e.g. `comfy.ops.manual_cast` / `disable_weight_init` / `GGMLOps` / `QuantizedTensor` layers) can stream weights from a donor device to the compute GPU during each layer's forward pass. Non-cast layers, small norms/embeddings, and CLIP projection heads stay pinned on the compute device.
+- **Cast-capable leaf eligibility & exact byte quotas (`safetensors.py`)**: Only modules using ComfyUI's cast-aware operations (`supports_donor(module) == True`, e.g. `comfy.ops.manual_cast` / `disable_weight_init` / `GGMLOps` / `QuantizedTensor` layers) can stream weights from a donor device to the compute GPU during each layer's forward pass. Non-cast layers, small norms/embeddings, and CLIP embedding heads (`patcher.is_clip = True`) stay pinned on the compute device. Byte, ratio, and virtual-VRAM specifications preserve exact byte quotas directly (avoiding fractional round-trip truncation on large-RAM hosts) and log CUDA P2P topology (`p2p_registry.can_access_peer`) when splitting across GPUs.
 - **Scheduler visibility & partial eviction (`donor_memory.py`)**:
   - A split patcher overrides `model_size()` and `loaded_size()` on that instance so ComfyUI's scheduler sees **only the compute-device footprint**, preventing false OOM evictions when 8+ GiB of layers sit in host RAM.
-  - Under small VRAM pressure on CPU-donor splits, partial eviction moves unpatched cast-capable compute layers to RAM first before allowing core to detach the entire model.
+  - Under small VRAM pressure on CPU-donor splits, partial eviction moves unpatched `supports_donor`-eligible compute layers to RAM first before allowing core to detach the entire model.
   - For GPU-to-GPU donor splits (`cuda:0` compute + `cuda:1` donor), `donor_memory` explicitly reserves pending bytes on `cuda:1`, evicts idle donor residents across devices, and pauses `comfy_kitchen` native allocation recording during cross-GPU quantized metadata `empty_like` clones (preventing C++ allocator stream/device aborts).
 - **Consolidated LoRA modes (`lora_policy.py`)**:
-  - `merged` (default): merges adapter deltas into weights at load time.
+  - `auto` (default): uses `runtime` automatically for packed quantized (`QuantizedTensor`, INT4/INT8 ConvRot) and FP8 base layers while merging standard FP16/BF16 layers.
+  - `merged`: merges adapter deltas into weights at load time.
   - `runtime`: keeps base weights intact and evaluates eligible adapter deltas per forward pass.
-  - `auto`: uses `runtime` automatically for packed quantized (`QuantizedTensor`, INT4/INT8 ConvRot) and FP8 base layers while merging standard FP16/BF16 layers.
   - `native`: delegates resident/offloaded adapter merging vs runtime hooks to ComfyUI's native static low-VRAM policy.
 
 ---

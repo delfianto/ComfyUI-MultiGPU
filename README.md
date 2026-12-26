@@ -5,7 +5,7 @@ Personal fork of the archived [pollockjj/ComfyUI-MultiGPU](https://github.com/po
 ## Highlights
 
 - **Native ComfyUI 0.50 integration without global monkey-patching**: Core selectors (`get_torch_device`, `text_encoder_device`), `load_models_gpu`, `soft_empty_cache`, and `ModelPatcher` class methods keep their original identities. Placement uses task-local `ContextVar` scopes, instance callbacks, and native patcher retargeting.
-- **DynamicVRAM + DisTorch2 coexistence**: Unsplit loaders and `expert_mode_allocations=auto` preserve ComfyUI's native AIMDO DynamicVRAM path. Explicit DisTorch2 allocations split cast-capable `.safetensors`, INT8/INT4 ConvRot, FP8, and GGUF layers across a compute GPU and donor VRAM or host RAM.
+- **DynamicVRAM + DisTorch2 coexistence**: `*DisTorch2MultiGPU` nodes default to `virtual_vram_gb = 0.0` (`lora_mode = "auto"`, `eject_models = False`), preserving ComfyUI's native AIMDO DynamicVRAM path out of the box. Raising `virtual_vram_gb` or setting `expert_mode_allocations` splits cast-capable `.safetensors`, INT8/INT4 ConvRot, FP8, and GGUF layers across a compute GPU and donor VRAM or host RAM.
 - **Full ComfyUI 0.50 core and `comfy_extras` coverage (52 nodes)**: Diffusion UNets, single through quadruple CLIPs, VAEs, advanced/simple/image-only/unCLIP checkpoints, ControlNets, LTXAV text & audio VAEs, native audio encoders, model patches, latent & spatial upscalers, RAFT optical flow, RIFE frame interpolation, Depth Anything 3, MoGe, background removal, and SAM3D Body.
 - **Ecosystem custom-node providers (68 optional nodes across 15 packs)**: Dynamic schema-delegating adapters for `ComfyUI-GGUF`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, `ausboss-nodes` (FlashVSR 1.3B & LaMa), `ComfyUI-WanVideoWrapper`, `ComfyUI-Florence2`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`, and legacy packs (`ComfyUI-LTXVideo`, `ComfyUI_bitsandbytes_NF4`, `x-flux-comfyui`).
 
@@ -31,7 +31,7 @@ Keep only one MultiGPU checkout in `custom_nodes/` so duplicate node names or le
 | Pin an encoder, VAE, or detector to another GPU or CPU | Use `*MultiGPU` (`CLIPLoaderMultiGPU`, `VAELoaderMultiGPU`, `UltralyticsDetectorProviderMultiGPU`, `SAMLoaderMultiGPU`) and select `device` (`cuda:0`, `cuda:1`, `cpu`). |
 | Place checkpoint UNet, CLIP, and VAE on separate devices | Use `CheckpointLoaderAdvancedMultiGPU` (or `CheckpointLoaderKJMultiGPU`) to pick `unet_device`, `clip_device`, and `vae_device` independently. |
 | Offload excess UNet or large VLM/CLIP layers to RAM or GPU 2 | Use `*DisTorch2MultiGPU`, pick `compute_device` (e.g. `cuda:0`), `donor_device` (`cpu` or `cuda:1`), and set `virtual_vram_gb` (e.g. `4.0`). |
-| Defer completely to ComfyUI DynamicVRAM inside a DisTorch2 graph | Set `donor_device` to `cpu` and `expert_mode_allocations` to `auto` (or `virtual_vram_gb` to `0.0` with an empty expert string). |
+| Defer completely to ComfyUI DynamicVRAM inside a DisTorch2 graph | Default out of the box (`virtual_vram_gb = 0.0` with an empty expert string), or set `donor_device` to `cpu` and `expert_mode_allocations` to `auto`. |
 | Exact multi-device sharding | Use `expert_mode_allocations` in bytes (`cuda:0,6gb;cpu,*`) or ratios (`cuda:0,60%;cuda:1,40%`). |
 | Pin `llama.cpp` GGUF VLMs or split MoE layers | Use `llama_cpp_model_loaderMultiGPU` with `device`, `split_mode`, `tensor_split`, and `n_cpu_moe`. |
 

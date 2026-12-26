@@ -44,9 +44,6 @@ from .factories import (
     override_class_with_distorch_gguf as override_class_with_distorch_gguf,
 )
 from .factories import (
-    override_class_with_distorch_gguf_v2 as override_class_with_distorch_gguf_v2,
-)
-from .factories import (
     override_class_with_distorch_safetensor_v2 as override_class_with_distorch_safetensor_v2,
 )
 from .factories import (

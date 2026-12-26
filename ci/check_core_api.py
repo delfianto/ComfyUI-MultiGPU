@@ -356,6 +356,7 @@ def main():
     for mode in ("merged", "runtime", "auto", "native"):
         check_lora_switches(mp, mm, register, mode)
     check_synthetic_specialty(nodes, folder_paths, mm, donor=bool(donor))
+    check_embedded_vision_checkpoints(nodes, folder_paths, mm, donor=bool(donor))
     if donor:
         import comfy.ops
 
@@ -597,12 +598,20 @@ def check_checkpoint(path, nodes, folder_paths, mm):
 
 
 def check_vision(path, nodes, folder_paths, mm):
-    """Test vision encoders without a core reload factory."""
+    """Test standalone and embedded-checkpoint vision encoders across GPU, donor split and CPU."""
     import torch
 
     name = register_weight(path, "clip_vision", folder_paths)
+    standalone_ref = (
+        nodes.NODE_CLASS_MAPPINGS["CLIPVisionLoader"]()
+        .load_clip(name)[0]
+        .encode_image(torch.zeros(1, 224, 224, 3))
+        .image_embeds.cpu()
+        .float()
+    )
+    mm.unload_all_models()
+
     loader = nodes.NODE_CLASS_MAPPINGS["CLIPVisionLoaderDisTorch2MultiGPU"]()
-    reference = None
     for device, budget in (("cuda:0", 0.0), ("cuda:0", 0.5), ("cpu", 0.0)):
         try:
             (vision,) = loader.override(
@@ -615,13 +624,18 @@ def check_vision(path, nodes, folder_paths, mm):
             assert vision.load_device == vision.patcher.load_device == torch.device(device)
             embedding = vision.encode_image(torch.zeros(1, 224, 224, 3)).image_embeds.cpu().float()
             assert torch.isfinite(embedding).all()
-            if reference is None:
-                reference = embedding
-            else:
-                assert torch.nn.functional.cosine_similarity(reference, embedding).item() > 0.99
+            assert torch.nn.functional.cosine_similarity(standalone_ref, embedding).item() > 0.9999
         finally:
             mm.unload_all_models()
     print("CLIP Vision dynamic, fixed and CPU embeddings passed")
+    check_embedded_vision_checkpoints(
+        nodes,
+        folder_paths,
+        mm,
+        donor=True,
+        vision_path=path,
+        reference_embedding=standalone_ref,
+    )
 
 
 def check_audio(path, nodes, folder_paths, mm, mp):
@@ -883,6 +897,204 @@ def check_synthetic_specialty(nodes, folder_paths, mm, *, donor: bool):
                 finally:
                     mm.unload_all_models()
     print("Synthetic RAFT optical flow and RIFE frame interpolation wrappers passed")
+
+
+def check_embedded_vision_checkpoints(
+    nodes,
+    folder_paths,
+    mm,
+    *,
+    donor: bool,
+    vision_path: Path | None = None,
+    reference_embedding=None,
+):
+    """Verify ImageOnlyCheckpointLoader* and unCLIPCheckpointLoader* with embedded CLIP_VISION."""
+    import os
+
+    import comfy.clip_vision
+    import comfy.memory_management
+    import comfy.ops
+    import comfy.utils
+    import safetensors.torch
+    import torch
+    from comfy.ldm.models.autoencoder import AutoencoderKL
+    from comfy.ldm.modules.diffusionmodules.openaimodel import UNetModel
+
+    registry = nodes.NODE_CLASS_MAPPINGS
+    required_wrappers = (
+        "ImageOnlyCheckpointLoaderMultiGPU",
+        "ImageOnlyCheckpointLoaderDisTorch2MultiGPU",
+        "unCLIPCheckpointLoaderMultiGPU",
+        "unCLIPCheckpointLoaderDisTorch2MultiGPU",
+    )
+    if any(name not in registry for name in required_wrappers):
+        return
+
+    with tempfile.TemporaryDirectory(prefix="mgpu-unclip-") as tmp:
+        tmp_dir = Path(tmp)
+        prev_aimdo = comfy.memory_management.aimdo_enabled
+        comfy.memory_management.aimdo_enabled = False
+        try:
+            if vision_path is not None:
+                adm_in_channels = 2048
+                cv_raw = comfy.utils.load_torch_file(str(vision_path.resolve(strict=True)))
+                ckpt_path = tmp_dir / "embedded_unclip_h.safetensors"
+                label = f"real ViT-H ({vision_path.name})"
+            else:
+                adm_in_channels = 1536
+                vitl_cfg = os.path.join(
+                    os.path.dirname(comfy.clip_vision.__file__), "clip_vision_config_vitl.json"
+                )
+                vitl = comfy.clip_vision.ClipVisionModel(vitl_cfg)
+                cv_raw = {
+                    k: (
+                        torch.arange(v.numel(), dtype=v.dtype, device="cpu").reshape(v.shape)
+                        if not v.is_floating_point()
+                        else torch.ones(v.shape, dtype=torch.float16, device="cpu")
+                        if "norm" in k and k.endswith(".weight")
+                        else torch.zeros(v.shape, dtype=torch.float16, device="cpu")
+                    )
+                    for k, v in vitl.model.state_dict().items()
+                }
+                ckpt_path = tmp_dir / "embedded_unclip_l.safetensors"
+                label = "synthetic ViT-L"
+
+            with torch.inference_mode():
+                unet = UNetModel(
+                    image_size=32,
+                    in_channels=4,
+                    out_channels=4,
+                    model_channels=320,
+                    num_res_blocks=[1],
+                    channel_mult=[1],
+                    transformer_depth=[1],
+                    transformer_depth_output=[1, 1],
+                    transformer_depth_middle=1,
+                    use_spatial_transformer=True,
+                    context_dim=1024,
+                    num_classes="sequential",
+                    adm_in_channels=adm_in_channels,
+                    use_linear_in_transformer=True,
+                    num_head_channels=64,
+                    device="cpu",
+                    dtype=torch.float16,
+                    operations=comfy.ops.disable_weight_init,
+                )
+                sd = {
+                    f"model.diffusion_model.{k}": torch.zeros(
+                        v.shape, dtype=torch.float16, device="cpu"
+                    )
+                    for k, v in unet.state_dict().items()
+                }
+                ae = AutoencoderKL(
+                    ddconfig={
+                        "double_z": True,
+                        "z_channels": 4,
+                        "resolution": 256,
+                        "in_channels": 3,
+                        "out_ch": 3,
+                        "ch": 128,
+                        "ch_mult": [1, 2, 4, 4],
+                        "num_res_blocks": 2,
+                        "attn_resolutions": [],
+                        "dropout": 0.0,
+                    },
+                    embed_dim=4,
+                )
+                for k, v in ae.state_dict().items():
+                    sd[f"first_stage_model.{k}"] = torch.zeros(
+                        v.shape, dtype=torch.float16, device="cpu"
+                    )
+                for k, v in cv_raw.items():
+                    sd[f"embedder.model.visual.{k}"] = (
+                        v.half().contiguous() if v.is_floating_point() else v.contiguous()
+                    )
+                safetensors.torch.save_file(sd, str(ckpt_path))
+        finally:
+            comfy.memory_management.aimdo_enabled = prev_aimdo
+
+        with torch.inference_mode():
+            ckpt_name = register_weight(ckpt_path, "checkpoints", folder_paths)
+            sample_img = torch.zeros(1, 224, 224, 3)
+            sample_latent = torch.zeros(1, 4, 8, 8)
+            std_devices = ("cuda:0", "cpu") if donor else ("cpu",)
+            dt2_targets = (
+                (("cuda:0", 0.0), ("cuda:0", 0.005), ("cpu", 0.0)) if donor else (("cpu", 0.0),)
+            )
+
+            def verify_outputs(model, vae, clip_vision, target_dev: str, split: bool):
+                expected = torch.device(target_dev)
+                assert clip_vision is not None, "Embedded CLIP_VISION failed to load"
+                assert model.load_device == expected, (model.load_device, expected)
+                assert clip_vision.load_device == clip_vision.patcher.load_device == expected, (
+                    clip_vision.load_device,
+                    clip_vision.patcher.load_device,
+                    expected,
+                )
+                assert vae.device == vae.patcher.load_device == expected, (
+                    vae.device,
+                    vae.patcher.load_device,
+                    expected,
+                )
+                if target_dev == "cpu":
+                    assert clip_vision.dtype == torch.float32
+                if split:
+                    mm.load_models_gpu([model])
+                    param_devs = {p.device.type for p in model.model.parameters()}
+                    assert param_devs == {"cuda", "cpu"}, param_devs
+                emb = clip_vision.encode_image(sample_img).image_embeds.detach().cpu().float()
+                assert torch.isfinite(emb).all()
+                if reference_embedding is not None:
+                    sim = torch.nn.functional.cosine_similarity(reference_embedding, emb).item()
+                    assert sim > 0.9999, f"Embedded CLIP_VISION cosine similarity too low: {sim}"
+                decoded = vae.decode(sample_latent).detach().cpu().float()
+                assert decoded.shape == (1, 64, 64, 3) and torch.isfinite(decoded).all()
+
+            img_std = registry["ImageOnlyCheckpointLoaderMultiGPU"]()
+            unclip_std = registry["unCLIPCheckpointLoaderMultiGPU"]()
+            for target_dev in std_devices:
+                try:
+                    model, clip_vision, vae = img_std.override(
+                        ckpt_name=ckpt_name, device=target_dev
+                    )
+                    verify_outputs(model, vae, clip_vision, target_dev, split=False)
+                finally:
+                    mm.unload_all_models()
+                try:
+                    model, _clip, vae, clip_vision = unclip_std.override(
+                        ckpt_name=ckpt_name, device=target_dev
+                    )
+                    verify_outputs(model, vae, clip_vision, target_dev, split=False)
+                finally:
+                    mm.unload_all_models()
+
+            img_dt2 = registry["ImageOnlyCheckpointLoaderDisTorch2MultiGPU"]()
+            unclip_dt2 = registry["unCLIPCheckpointLoaderDisTorch2MultiGPU"]()
+            for target_dev, budget in dt2_targets:
+                split = budget > 0.0 and target_dev != "cpu"
+                try:
+                    model, clip_vision, vae = img_dt2.override(
+                        ckpt_name=ckpt_name,
+                        compute_device=target_dev,
+                        virtual_vram_gb=budget,
+                        donor_device="cpu",
+                        eject_models=False,
+                    )
+                    verify_outputs(model, vae, clip_vision, target_dev, split=split)
+                finally:
+                    mm.unload_all_models()
+                try:
+                    model, _clip, vae, clip_vision = unclip_dt2.override(
+                        ckpt_name=ckpt_name,
+                        compute_device=target_dev,
+                        virtual_vram_gb=budget,
+                        donor_device="cpu",
+                        eject_models=False,
+                    )
+                    verify_outputs(model, vae, clip_vision, target_dev, split=split)
+                finally:
+                    mm.unload_all_models()
+    print(f"Embedded CLIP_VISION checkpoint wrappers passed ({label})")
 
 
 def check_upscale_model(path, nodes, folder_paths, mm):

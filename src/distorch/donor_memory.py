@@ -7,6 +7,8 @@ from typing import Any, cast
 
 import torch
 
+from .memory_math import supports_donor
+
 
 def resident_storage_bytes(model):
     """Count unique backing storage, including packed weights and their metadata."""
@@ -79,8 +81,7 @@ def offload_compute_layers(patcher, device_to, memory_to_free):
         prefix = f"{name}." if name else ""
         if (
             not getattr(layer, "comfy_patched_weights", False)
-            or not hasattr(layer, "comfy_cast_weights")
-            or "bias" not in layer._parameters
+            or not supports_donor(layer)
             or (
                 getattr(patcher, "is_clip", False)
                 and any(key in name.lower() for key in ("embed", "wte", "wpe"))

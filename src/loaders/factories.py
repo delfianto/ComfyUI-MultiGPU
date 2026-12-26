@@ -125,7 +125,7 @@ def _device_scope(*, encoder=False):
     return selected
 
 
-def _register_split(outputs, allocation, *, legacy=False, **settings):
+def _register_split(outputs, allocation, *, legacy=False, encoder=False, **settings):
     from ..distorch.safetensors import register_patched_safetensor_modelpatcher
 
     if allocation:
@@ -133,6 +133,8 @@ def _register_split(outputs, allocation, *, legacy=False, **settings):
         if not legacy or not hasattr(patcher, "model"):
             patcher = getattr(patcher, "patcher", patcher)
         if hasattr(patcher, "model"):
+            if encoder:
+                patcher.is_clip = True
             patcher._distorch_v2_meta = {"full_allocation": allocation, **settings}
             register_patched_safetensor_modelpatcher(patcher)
     return outputs
@@ -144,7 +146,13 @@ def _split_inputs(cls, *, legacy=False, device_name="compute_device"):
     optional = inputs["optional"]
     optional["virtual_vram_gb"] = (
         "FLOAT",
-        {"default": 4.0, "min": 0.0, "max": 24.0 if legacy else 128.0, "step": 0.1},
+        {
+            "default": 0.0,
+            "min": 0.0,
+            "max": 24.0 if legacy else 128.0,
+            "step": 0.1,
+            "tooltip": "0.0 uses ComfyUI automatic placement (DynamicVRAM when supported). Set above 0.0 to offload layers onto donor_device.",
+        },
     )
     if legacy:
         optional["use_other_vram"] = ("BOOLEAN", {"default": False})
@@ -159,7 +167,7 @@ def _create_distorch_safetensor_v2_override(
 ):
     cls = _normalize_provider(cls)
     device_param_name = "device" if encoder else "compute_device"
-    eject_models_default = not encoder
+    eject_models_default = False
     try:
         option = inspect.signature(getattr(cls, cls.FUNCTION)).parameters.get("disable_dynamic")
     except (TypeError, ValueError):
@@ -176,7 +184,7 @@ def _create_distorch_safetensor_v2_override(
         def INPUT_TYPES(node_cls):
             inputs = _split_inputs(cls, device_name=device_param_name)
             inputs["optional"]["expert_mode_allocations"][1]["tooltip"] = (
-                "Use auto with a CPU donor for ComfyUI placement, including Dynamic VRAM when available. Overrides the fixed split and LoRA policy."
+                "Optional byte/ratio split (e.g. 'cuda:0,6gb;cpu,*') or 'auto' with a CPU donor for native ComfyUI DynamicVRAM."
             )
             inputs["optional"]["eject_models"] = ("BOOLEAN", {"default": eject_models_default})
             inputs["optional"]["lora_mode"] = lora_mode_input()
@@ -190,11 +198,11 @@ def _create_distorch_safetensor_v2_override(
         def IS_CHANGED(
             node_cls,
             *_args,
-            virtual_vram_gb=4.0,
+            virtual_vram_gb=0.0,
             donor_device="cpu",
             expert_mode_allocations="",
             eject_models=eject_models_default,
-            lora_mode="merged",
+            lora_mode="auto",
             **kwargs,
         ):
             device_value = kwargs.get(device_param_name)
@@ -211,11 +219,11 @@ def _create_distorch_safetensor_v2_override(
         def override(
             self,
             *args,
-            virtual_vram_gb=4.0,
+            virtual_vram_gb=0.0,
             donor_device="cpu",
             expert_mode_allocations="",
             eject_models=eject_models_default,
-            lora_mode="merged",
+            lora_mode="auto",
             **kwargs,
         ):
             device = kwargs.pop(device_param_name, None)
@@ -232,7 +240,13 @@ def _create_distorch_safetensor_v2_override(
                 if native_switch:
                     kwargs["disable_dynamic"] = True
                 out = static_output((yield fn, args, kwargs))
-                return _register_split(out, allocation, eject_models=eject_models, lora_mode=mode)
+                return _register_split(
+                    out,
+                    allocation,
+                    encoder=encoder,
+                    eject_models=eject_models,
+                    lora_mode=mode,
+                )
 
     NodeOverrideDisTorchSafetensorV2.override = adapt_loader_execution(
         cls, NodeOverrideDisTorchSafetensorV2.override, direct_model=direct_model
@@ -289,7 +303,7 @@ def _legacy_split(cls, *, encoder=False):
                     else ""
                 )
                 out = yield getattr(super(), cls.FUNCTION), args, kwargs
-                return _register_split(out, allocation, legacy=True)
+                return _register_split(out, allocation, legacy=True, encoder=encoder)
 
     LegacySplit.override = adapt_loader_execution(cls, LegacySplit.override)
     return LegacySplit
@@ -305,42 +319,6 @@ def override_class_with_distorch_clip(cls):
 
 override_class_with_distorch_clip_no_device = override_class_with_distorch_clip
 override_class_with_distorch = override_class_with_distorch_gguf
-
-
-def override_class_with_distorch_gguf_v2(cls):
-    """Keep GGUF provider patchers and the original four placement widgets."""
-    cls = _normalize_provider(cls)
-    selected = _device_scope()
-
-    class NodeOverrideDisTorchGGUFv2(cls):
-        @classmethod
-        def INPUT_TYPES(node_cls):
-            return _split_inputs(cls)
-
-        CATEGORY = "multigpu/distorch_2"
-        FUNCTION = "override"
-        TITLE = f"{getattr(cls, 'TITLE', cls.__name__)} (DisTorch2)"
-
-        def override(
-            self,
-            *args,
-            compute_device=None,
-            virtual_vram_gb=4.0,
-            donor_device="cpu",
-            expert_mode_allocations="",
-            **kwargs,
-        ):
-            with selected(compute_device) as target:
-                allocation = fixed_allocation(
-                    target, virtual_vram_gb, donor_device, expert_mode_allocations
-                )
-                out = yield getattr(super(), cls.FUNCTION), args, kwargs
-                return _register_split(out, allocation, legacy=True)
-
-    NodeOverrideDisTorchGGUFv2.override = adapt_loader_execution(
-        cls, NodeOverrideDisTorchGGUFv2.override
-    )
-    return NodeOverrideDisTorchGGUFv2
 
 
 def _standard_loader(cls, *, encoder=False, default_device_kwarg=False, direct_model=False):

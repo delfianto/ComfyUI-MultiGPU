@@ -73,7 +73,6 @@ class LoaderExecutionTests(unittest.TestCase):
             ("override_class_clip", "device", "text_encoder_device", False),
             ("override_class_clip_no_device", "device", "text_encoder_device", False),
             ("override_class_with_distorch_gguf", "device", "device", True),
-            ("override_class_with_distorch_gguf_v2", "compute_device", "device", True),
             ("override_class_with_distorch_clip", "device", "text_encoder_device", True),
             ("override_class_with_distorch_clip_no_device", "device", "text_encoder_device", True),
             ("override_class_with_distorch_safetensor_v2", "compute_device", "device", True),
@@ -316,14 +315,68 @@ class LoaderExecutionTests(unittest.TestCase):
             )
             self.assert_restored()
 
-    def test_gguf_auto_skips_registration_and_default_uses_current_device(self):
-        node = self.node(
-            "override_class_with_distorch_gguf_v2", lambda _self: (SimpleNamespace(model=object()),)
+    def test_distorch2_defaults_to_automatic_placement_and_lora_auto(self):
+        provider = type(
+            "ProviderWithSchema",
+            (),
+            {
+                "INPUT_TYPES": classmethod(lambda _cls: {"required": {}}),
+                "FUNCTION": "load",
+                "load": lambda _self: (SimpleNamespace(model=object()),),
+            },
         )
-        node.override(expert_mode_allocations="auto")
+        node = self.wrappers.override_class_with_distorch_safetensor_v2(provider)()
+        optional = node.INPUT_TYPES()["optional"]
+        self.assertEqual(optional["virtual_vram_gb"][1]["default"], 0.0)
+        self.assertIs(optional["eject_models"][1]["default"], False)
+        self.assertEqual(optional["lora_mode"][1]["default"], "auto")
+        (model,) = node.override(compute_device="cuda:0")
         self.registration.assert_not_called()
-        (model,) = node.override()
-        self.assertEqual(model._distorch_v2_meta["full_allocation"], "#cuda:0;4.0;cpu")
+        self.assertFalse(hasattr(model, "_distorch_v2_meta"))
+        self.assert_restored()
+
+    def test_encoder_split_sets_is_clip_and_multi_output_loader_routes_all_outputs(self):
+        clip_patcher = SimpleNamespace(model=SimpleNamespace())
+        clip_node = self.node(
+            "override_class_with_distorch_safetensor_v2_clip",
+            lambda _self, **_kw: (SimpleNamespace(patcher=clip_patcher),),
+        )
+        clip_node.override(device="cuda:1", virtual_vram_gb=1.0)
+        self.assertTrue(getattr(clip_patcher, "is_clip", False))
+
+        unet_patcher = SimpleNamespace(model=SimpleNamespace())
+        unet_node = self.node(
+            "override_class_with_distorch_safetensor_v2",
+            lambda _self, **_kw: (unet_patcher,),
+        )
+        unet_node.override(compute_device="cuda:1", virtual_vram_gb=1.0)
+        self.assertFalse(getattr(unet_patcher, "is_clip", False))
+
+        routing_mod: Any = ModuleType("mgpu_regression.runtime.routing")
+        routed_calls = []
+
+        def fake_route(value, target=None, offload=None, **options):
+            routed_calls.append((value, target, offload, options))
+            return value
+
+        routing_mod.route_output = fake_route
+        outputs = tuple(
+            SimpleNamespace(patcher=SimpleNamespace(add_callback_with_key=Mock())) for _ in range(4)
+        )
+        with patch.dict(sys.modules, {"mgpu_regression.runtime.routing": routing_mod}):
+            provider = type(
+                "MultiOutProvider",
+                (),
+                {"FUNCTION": "load", "load": lambda _self: outputs},
+            )
+            multi_node = self.wrappers.override_class(provider, direct_model=True)()
+            self.assertEqual(multi_node.override(device="cpu"), outputs)
+        self.assertEqual(len(routed_calls), 4)
+        for index, (val, target, offload, options) in enumerate(routed_calls):
+            self.assertIs(val, outputs[index])
+            self.assertEqual(target, "cpu")
+            self.assertIsNone(offload)
+            self.assertEqual(options, {"direct_model": True} if index == 0 else {})
         self.assert_restored()
 
     def test_lora_mode_is_local_to_placement_and_changes_cache_key(self):
@@ -333,12 +386,12 @@ class LoaderExecutionTests(unittest.TestCase):
         node = self.node("override_class_with_distorch_safetensor_v2", load)
         keys = set()
         for mode in ("auto", "runtime", "merged", "native"):
-            (model,) = node.override(compute_device="cuda:0", lora_mode=mode)
+            (model,) = node.override(compute_device="cuda:0", virtual_vram_gb=1.0, lora_mode=mode)
             self.assertEqual(model._distorch_v2_meta["lora_mode"], mode)
             keys.add(node.IS_CHANGED(compute_device="cuda:0", lora_mode=mode))
         self.assertEqual(len(keys), 4)
         self.assertFalse(hasattr(type(node).__bases__[0], "_last_hash"))
-        self.assertEqual(node.IS_CHANGED(), node.IS_CHANGED(lora_mode="merged"))
+        self.assertEqual(node.IS_CHANGED(), node.IS_CHANGED(lora_mode="auto"))
         with self.assertRaises(ValueError):
             node.override(lora_mode="other")
         self.assert_restored()

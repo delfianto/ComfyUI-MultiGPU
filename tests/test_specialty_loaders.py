@@ -353,6 +353,47 @@ class SpecialtyLoaderTests(unittest.TestCase):
         self.guard_module.route_output(interp_patcher, "cpu")
         self.assertEqual(interp_net.conv.weight.dtype, torch.float32)
 
+        # Dynamic VAE with raw fp16 lazy weights and automatic bf16 CUDA vae_dtype
+        # updates vae_dtype to fp32 and casts first_stage_model when retargeted to CPU,
+        # while preserving explicit force_fp32 overrides on secondary GPUs.
+        mm = sys.modules["comfy.model_management"]
+        with patch.object(
+            mm,
+            "vae_dtype",
+            side_effect=lambda dev, _allowed=(): (
+                torch.float32 if torch.device(dev).type == "cpu" else torch.bfloat16
+            ),
+            create=True,
+        ):
+            vae_net = torch.nn.Conv2d(4, 3, 1).to(torch.float16)
+            dyn_vae_patcher, static_vae_clone = make_dynamic_patcher(vae_net)
+            auto_vae = SimpleNamespace(
+                first_stage_model=vae_net,
+                patcher=dyn_vae_patcher,
+                device=torch.device("cuda:0"),
+                vae_dtype=torch.bfloat16,
+                working_dtypes=[torch.bfloat16, torch.float32],
+            )
+            self.guard_module.route_output(auto_vae, "cpu")
+            self.assertIs(auto_vae.patcher, static_vae_clone)
+            self.assertEqual(auto_vae.device, torch.device("cpu"))
+            self.assertEqual(auto_vae.vae_dtype, torch.float32)
+            self.assertEqual(vae_net.weight.dtype, torch.float32)
+
+            explicit_fp32_net = torch.nn.Conv2d(4, 3, 1).to(torch.float16)
+            dyn_fp32_patcher, _ = make_dynamic_patcher(explicit_fp32_net)
+            explicit_vae = SimpleNamespace(
+                first_stage_model=explicit_fp32_net,
+                patcher=dyn_fp32_patcher,
+                device=torch.device("cuda:0"),
+                vae_dtype=torch.float32,
+                working_dtypes=[torch.bfloat16, torch.float32],
+            )
+            self.guard_module.route_output(explicit_vae, "cuda:1")
+            self.assertEqual(explicit_vae.device, torch.device("cuda:1"))
+            self.assertEqual(explicit_vae.vae_dtype, torch.float32)
+            self.assertEqual(explicit_fp32_net.weight.dtype, torch.float32)
+
     def test_extended_codec_guard_wraps_specialty_methods_and_clones(self):
         observed: list[tuple[str, str]] = []
 

@@ -143,38 +143,7 @@ def is_accelerator_available():
     return False
 
 
-def is_device_compatible(device_string):
-    """Check if a device string represents a valid available device."""
-    return device_string in get_device_list()
-
-
-def get_device_type(device_string):
-    """Extract device type from device string (e.g. 'cuda' from 'cuda:0')."""
-    if ":" in device_string:
-        return device_string.split(":")[0]
-    return device_string
-
-
-def parse_device_string(device_string):
-    """Parse device string into (device_type, device_index) tuple."""
-    if ":" in device_string:
-        parts = device_string.split(":")
-        return parts[0], int(parts[1])
-    return device_string, None
-
-
 def soft_empty_cache_multigpu():
     """Explicit compatibility entry point. Core owns backend cache handling."""
     gc.collect()
     mm.soft_empty_cache()
-
-
-def comfyui_memory_load(tag):
-    """Return a pipe-delimited snapshot of system and device usage in GiB."""
-    from .diagnostics import _capture_memory_snapshot
-
-    segments = [f"tag={tag}"]
-    for device, (used, total) in _capture_memory_snapshot().items():
-        if total:
-            segments.append(f"{device}={used / 1024**3:.2f}/{total / 1024**3:.2f}")
-    return "|".join(segments)

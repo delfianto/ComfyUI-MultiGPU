@@ -105,7 +105,7 @@ def adapt_loader_execution(provider, scoped_loader, *, direct_model=False) -> Ca
                     routed_options = {"direct_model": True} if direct_model and index == 0 else {}
                     routed_value = route_output(
                         value,
-                        target if index == 0 else None,
+                        target,
                         kwargs.get("offload_device") if index == 0 else None,
                         **routed_options,
                     )

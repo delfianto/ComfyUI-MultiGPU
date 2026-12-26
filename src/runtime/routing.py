@@ -201,9 +201,10 @@ def route_output(value, target=None, offload=None, *, direct_model=False):
     from .dynamic_traversal import bind_deep_graph
 
     original = patcher = getattr(value, "patcher", value)
+    was_dynamic = bool(callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic())
     pristine = is_pristine_patcher(value, original)
     device = torch.device(target) if target and target != "default" else patcher.load_device
-    if patcher.is_dynamic() and (
+    if was_dynamic and (
         device.type == "cpu" or (device.type == "cuda" and not _aimdo_device_ready(device))
     ):
         patcher = static_patcher(value, patcher)
@@ -247,7 +248,41 @@ def route_output(value, target=None, offload=None, *, direct_model=False):
         ):
             value.dtype = torch.float32
         if hasattr(value, "first_stage_model"):
+            prev_vae_device = getattr(value, "device", None)
             value.device = device
+            first_stage = getattr(value, "first_stage_model", None)
+            current_vae_dtype = getattr(value, "vae_dtype", None)
+            vae_dtype_changed = False
+            if (
+                isinstance(current_vae_dtype, torch.dtype)
+                and prev_vae_device is not None
+                and torch.device(prev_vae_device) != device
+            ):
+                import comfy.model_management as mm
+
+                vae_dtype_fn = getattr(mm, "vae_dtype", None)
+                if callable(vae_dtype_fn):
+                    working = getattr(value, "working_dtypes", [torch.float32])
+                    if current_vae_dtype == vae_dtype_fn(torch.device(prev_vae_device), working):
+                        new_vae_dtype = vae_dtype_fn(device, working)
+                        if (
+                            isinstance(new_vae_dtype, torch.dtype)
+                            and new_vae_dtype != current_vae_dtype
+                        ):
+                            value.vae_dtype = new_vae_dtype
+                            current_vae_dtype = new_vae_dtype
+                            vae_dtype_changed = True
+            is_now_dynamic = bool(
+                callable(getattr(patcher, "is_dynamic", None)) and patcher.is_dynamic()
+            )
+            if (
+                first_stage is not None
+                and isinstance(current_vae_dtype, torch.dtype)
+                and not is_now_dynamic
+                and (was_dynamic or vae_dtype_changed)
+                and callable(getattr(first_stage, "to", None))
+            ):
+                first_stage.to(current_vae_dtype)
 
     bind_deep_graph(patcher)
     if direct_model and value is patcher:

@@ -33,6 +33,7 @@ class CheckpointAPITests(unittest.TestCase):
             ),
             "mgpu_regression.runtime.routing": SimpleNamespace(route_output=self.route),
             "folder_paths": SimpleNamespace(
+                get_filename_list=lambda key: ["ckpt.safetensors"],
                 get_folder_paths=lambda key: ["embeddings"],
                 get_full_path_or_raise=lambda key, name: name,
             ),
@@ -92,6 +93,7 @@ class CheckpointAPITests(unittest.TestCase):
         self.assertFalse(self.core.call_args.kwargs["disable_dynamic"])
         self.assertEqual(self.core.call_count, 1)
         self.register.assert_called_once_with(self.clip.patcher)
+        self.assertTrue(getattr(self.clip.patcher, "is_clip", False))
 
     def test_invalid_lora_mode_fails_before_reading_weights(self):
         with self.assertRaisesRegex(ValueError, "Unknown LoRA mode"):
@@ -99,6 +101,11 @@ class CheckpointAPITests(unittest.TestCase):
         self.core.assert_not_called()
 
     def test_fixed_metadata_is_component_local(self):
+        schema = self.loader.CheckpointLoaderAdvancedDisTorch2MultiGPU.INPUT_TYPES()
+        self.assertEqual(schema["required"]["unet_virtual_vram_gb"][1]["default"], 0.0)
+        self.assertEqual(schema["required"]["clip_virtual_vram_gb"][1]["default"], 0.0)
+        self.assertIs(schema["optional"]["eject_models"][1]["default"], False)
+        self.assertEqual(schema["optional"]["lora_mode"][1]["default"], "auto")
         self.load(
             unet_allocation="#cuda:0;4;cpu",
             clip_allocation="#cuda:0;2;cpu",
@@ -110,6 +117,8 @@ class CheckpointAPITests(unittest.TestCase):
         self.assertTrue(self.core.call_args.kwargs["disable_dynamic"])
         self.assertTrue(self.model._distorch_v2_meta["eject_models"])
         self.assertFalse(self.clip.patcher._distorch_v2_meta["eject_models"])
+        self.assertFalse(getattr(self.model, "is_clip", False))
+        self.assertTrue(getattr(self.clip.patcher, "is_clip", False))
         self.assertFalse(self.model._distorch_v2_meta["high_precision_loras"])
         self.assertFalse(hasattr(self.model.model, "_distorch_high_precision_loras"))
         self.assertEqual(self.clip.patcher._distorch_v2_meta["lora_mode"], "native")

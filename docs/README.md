@@ -13,12 +13,12 @@ ComfyUI-MultiGPU adds explicit GPU/CPU placement and **DisTorch2** distributed l
 | `*MultiGPU` | `device` (`cpu`, `cuda:0`, `cuda:1`, ...) | The component fits comfortably on a single target device (for example pinning a VAE, CLIP Vision, YOLO/SAM detector, LaMa inpainter, or upscaler to `cuda:1` or `cpu`, or running a quantized UNet with native DynamicVRAM on `cuda:0`). |
 | `*DisTorch2MultiGPU` | `compute_device`, `virtual_vram_gb`, `donor_device`, `expert_mode_allocations`, `lora_mode`, `eject_models` | A large diffusion model or VLM text encoder exceeds free VRAM on `compute_device` and you want deterministic layer sharding across `donor_device` (`cpu` or `cuda:1`), or fine-grained LoRA patching control. |
 
-### Automatic DynamicVRAM passthrough inside DisTorch2
+### Automatic DynamicVRAM default inside DisTorch2
 
-To hand full control back to ComfyUI's native loader and DynamicVRAM (`comfy-aimdo`) without rewiring a DisTorch2 graph:
+New `*DisTorch2MultiGPU` nodes default to `virtual_vram_gb = 0.0`, `eject_models = False`, and `lora_mode = "auto"` so ComfyUI's native loader and DynamicVRAM (`comfy-aimdo`) manage placement automatically out of the box. To hand full control back to native DynamicVRAM on an already-configured DisTorch2 node without rewiring the graph:
 
-- Set `donor_device` to `cpu` and `expert_mode_allocations` to `auto`, **or**
-- Set `virtual_vram_gb` to `0.0` with an empty `expert_mode_allocations` string.
+- Leave `virtual_vram_gb` at `0.0` with an empty `expert_mode_allocations` string, **or**
+- Set `donor_device` to `cpu` and `expert_mode_allocations` to `auto`.
 
 ---
 
@@ -45,9 +45,9 @@ When non-empty (and not `auto`), `expert_mode_allocations` overrides `virtual_vr
 
 | Mode | Behavior |
 | --- | --- |
-| `merged` *(default)* | Merges LoRA deltas into base weights once during model load. Fastest per-step inference. |
+| `auto` *(default)* | Uses `runtime` automatically for packed quantized (`QuantizedTensor` INT4/INT8 ConvRot) and FP8 base weights (avoiding lossy re-quantization), while merging standard FP16/BF16 layers. |
+| `merged` | Merges LoRA deltas into base weights once during model load. Fastest per-step inference on unquantized weights. |
 | `runtime` | Keeps base weights untouched and evaluates LoRA adapter deltas dynamically on each forward pass for eligible layers. |
-| `auto` | Uses `runtime` automatically for packed quantized (`QuantizedTensor` INT4/INT8 ConvRot) and FP8 base weights (avoiding lossy re-quantization), while merging standard FP16/BF16 layers. |
 | `native` | Delegates resident merging vs offloaded runtime evaluation to ComfyUI's native static low-VRAM adapter policy. |
 
 ---
