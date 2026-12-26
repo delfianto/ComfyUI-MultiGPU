@@ -218,7 +218,7 @@ def main():
     mm.load_models_gpu([ordinary], force_full_load=True)
     assert not hasattr(ordinary, "_distorch_cached_assignments")
     mm.unload_all_models()
-    for mode in ("merged", "runtime", "auto"):
+    for mode in ("merged", "runtime", "auto", "native"):
         check_lora_switches(mp, mm, register, mode)
     if donor:
         import comfy.ops
@@ -265,6 +265,24 @@ def main():
             assert all(p.device.type == "cpu" for p in network.parameters())
             mm.load_models_gpu([distributed])
             assert distributed.loaded_size() == compute_bytes
+            torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
+            mm.unload_all_models()
+            patched = distributed.clone()
+            patched._distorch_v2_meta["lora_mode"] = "native"
+            assert patched.add_patches(
+                {f"{i}.bias": (torch.full((1024,), 0.5),) for i in range(len(layers))}
+            )
+            mm.load_models_gpu([patched])
+            for budget in (9, 5, 9):
+                patched._distorch_v2_meta["full_allocation"] = f"cuda:0,{budget}mb;{donor},*#cuda:0"
+                patched.partially_load(compute)
+                patched.partially_load(compute)
+                assert {str(layer.weight.device) for layer in layers} == {"cuda:0", donor}
+                for layer in layers:
+                    assert len(layer.bias_function) == int(layer.weight.device != compute)
+                torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected + 2)
+            mm.load_models_gpu([distributed])
+            assert all(not layer.bias_function for layer in layers)
             torch.testing.assert_close(network(inputs.to(compute)).cpu(), expected)
             mm.unload_all_models()
             print(f"Distributed forward pass matched CPU reference: {devices}")

@@ -47,6 +47,8 @@ ComfyUI patcher, including DynamicVRAM when available.
 
 For fixed splits, set `lora_mode` on the model loader. The default `merged` applies patches once during loading. Choose `runtime` to apply patches during each forward pass on compatible layers. Choose `auto` to limit runtime application to packed ComfyUI tensors and FP8 base weights. The adapter can use ordinary FP16 or BF16 weights.
 
+Choose `native` to follow ComfyUI’s static low-VRAM policy with your fixed split. ComfyUI merges resident patches once and applies eligible donor patches on demand. Changing the allocation rebuilds that choice. This mode does not enable Dynamic VRAM, which manages placement itself.
+
 Runtime application avoids writing the update back into quantized storage and can cost extra time per step. Layers that change shape, lack casting support or require forced patching still merge. Native placement, including `expert_mode_allocations=auto`, follows ComfyUI’s own patch policy.
 
 ### Manual placement

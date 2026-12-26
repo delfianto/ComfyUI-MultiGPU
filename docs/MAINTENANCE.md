@@ -72,6 +72,7 @@ budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
 The regression suite covers all four scheduling branches and forced full loads.
 All 65 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
+The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
 default branch weekly and on push, pull request or manual dispatch. It
 inspects native API signatures before registering the fork and checks stacked

@@ -2,13 +2,13 @@
 
 import torch
 
-MODES = ("merged", "runtime", "auto")
+MODES = ("merged", "runtime", "auto", "native")
 
 
 def lora_mode_input():
     return list(MODES), {
         "default": "merged",
-        "tooltip": "Fixed splits only. Merged applies patches at load. Runtime applies them at execution. Auto uses runtime for packed and FP8 weights. Native placement follows ComfyUI.",
+        "tooltip": "Fixed splits only. Merged applies patches at load. Runtime applies them at execution. Auto uses runtime for packed and FP8 weights. Native merges on compute and uses runtime on eligible donor layers.",
     }
 
 

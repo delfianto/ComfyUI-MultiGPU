@@ -274,10 +274,12 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
         self.model.current_weight_patches_uuid = None
 
     mode = "merged" if force_patch_weights else metadata.get("lora_mode", "merged")
+    placement = (allocations, torch.device(device_to))
     unpatch_weights = self.model.current_weight_patches_uuid is not None and (
         self.model.current_weight_patches_uuid != self.patches_uuid
         or force_patch_weights
         or getattr(self.model, "_distorch_applied_mode", "merged") != mode
+        or (mode == "native" and getattr(self.model, "_distorch_placement", None) != placement)
     )
 
     if unpatch_weights:
@@ -346,11 +348,19 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
             continue
 
         block_target_device = device_assignments["block_assignments"].get(module_name, device_to)
+        layer_mode = mode
+        if mode == "native":
+            # Match core’s static ModelPatcher using the fixed split as its memory decision.
+            layer_mode = (
+                "merged" if torch.device(block_target_device) == placement[1] else "runtime"
+            )
         patches = []
         for name in ("weight", "bias"):
             key = f"{module_name}.{name}" if module_name else name
             if key in self.patches or key in self.weight_wrapper_patches:
-                runtime = runtime_patch(self, module_object, name, key, mode, force_patch_weights)
+                runtime = runtime_patch(
+                    self, module_object, name, key, layer_mode, force_patch_weights
+                )
                 patches.append((name, key, runtime))
 
         # Packed runtime weights never need a dequantize/merge/repack round trip.
@@ -388,6 +398,7 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
         mem_counter += module_size
 
     self.model._distorch_applied_mode = mode
+    self.model._distorch_placement = placement
     self.model.current_weight_patches_uuid = self.patches_uuid
     logger.info(
         "[MultiGPU DisTorch V2] LoRA policy %s, runtime patch count %d",

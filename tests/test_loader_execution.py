@@ -301,11 +301,11 @@ class LoaderExecutionTests(unittest.TestCase):
 
         node = self.node("override_class_with_distorch_safetensor_v2", load)
         keys = set()
-        for mode in ("auto", "runtime", "merged"):
+        for mode in ("auto", "runtime", "merged", "native"):
             (model,) = node.override(compute_device="cuda:0", lora_mode=mode)
             self.assertEqual(model._distorch_v2_meta["lora_mode"], mode)
             keys.add(node.IS_CHANGED(compute_device="cuda:0", lora_mode=mode))
-        self.assertEqual(len(keys), 3)
+        self.assertEqual(len(keys), 4)
         with self.assertRaises(ValueError):
             node.override(lora_mode="other")
         self.assert_restored()
