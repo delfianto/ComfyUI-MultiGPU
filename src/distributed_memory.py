@@ -163,20 +163,56 @@ def guard_quantized_empty_like(core_handler, pause_malloc_graph):
                 return core_handler(weight, args, kwargs)
         return core_handler(weight, args, kwargs)
 
-    setattr(empty_like, "_multigpu_malloc_graph_guard", True)
     return empty_like
 
 
-def register_quantized_allocation_guard(tensor_base, pause_malloc_graph):
-    """Patch the generic handler once, without touching core's protected cast_to."""
-    table = getattr(tensor_base, "_DISPATCH_TABLE", None)
-    if not isinstance(table, dict):
-        return False
-    operation = torch.ops.aten.empty_like.default
-    handler = table.get(operation)
-    if not callable(handler):
-        return False
-    if getattr(handler, "_multigpu_malloc_graph_guard", False):
-        return True
-    table[operation] = guard_quantized_empty_like(handler, pause_malloc_graph)
-    return True
+def reserve_devices(patcher, plan, mm):
+    # The scheduler has budgeted the compute device. Only donor GPUs and
+    # explicit ejection need extra work. Protect active siblings in this batch.
+    compute = torch.device(patcher.load_device)
+    eject = patcher._distorch_v2_meta.get("eject_models", False)
+    if not eject and not any(
+        blocks and torch.device(dev).type == "cuda" and torch.device(dev) != compute
+        for dev, blocks in plan["device_assignments"].items()
+    ):
+        return
+    protected = [entry for entry in mm.current_loaded_models if entry.currently_used]
+    free = preserve_distributed_eviction(mm.free_memory, mm)
+    for device, required in allocation_memory_required(plan).items():
+        if device.type != "cuda" or not plan["device_assignments"].get(str(device)):
+            continue
+        if eject:
+            requested = mm.get_total_memory(device)
+        elif device != compute and required:
+            requested = required * 1.1 + mm.minimum_inference_memory()
+        else:
+            continue
+        free(requested, device, keep_loaded=protected)
+
+
+def allocation_scope(patcher):
+    """Limit the packed empty_like workaround to explicit GPU donor executions."""
+    from contextlib import nullcontext
+
+    from .distorch_2 import placement_plan
+
+    plan = placement_plan(patcher) if getattr(patcher, "_distorch_v2_meta", None) else None
+    if not plan or not any(
+        blocks and torch.device(dev).type == "cuda" and torch.device(dev) != patcher.load_device
+        for dev, blocks in plan["device_assignments"].items()
+    ):
+        return nullcontext()
+
+    from comfy.model_prefetch import pause_malloc_graph
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class DonorAllocations(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten.empty_like.default and args and hasattr(args[0], "_qdata"):
+                guarded = guard_quantized_empty_like(
+                    lambda _weight, a, kw: func(*a, **kw), pause_malloc_graph
+                )
+                return guarded(args[0], args, kwargs or {})
+            return func(*args, **(kwargs or {}))
+
+    return DonorAllocations()

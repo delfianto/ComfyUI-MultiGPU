@@ -52,6 +52,14 @@ Choose `native` to follow ComfyUI’s static low-VRAM policy with your fixed spl
 
 Runtime application avoids writing the update back into quantized storage and can cost extra time per step. Layers that change shape, lack casting support or require forced patching still merge. Native placement, including `expert_mode_allocations=auto`, follows ComfyUI’s own patch policy.
 
+### Fixed split scheduling
+
+ComfyUI schedules both automatic and fixed loads. A fixed split adds placement
+and donor reservations to the returned patcher. Explicit ejection protects
+active models. A loader without a static loading option may reload its weights
+through ComfyUI’s delegate factory. Use automatic placement for a provider
+that cannot reload a static model.
+
 ### Manual placement
 
   - **Normal Mode**: The standard `virtual_vram_gb` slider continues to let you select one donor device (like your system's RAM) to offload to. The more virtual VRAM you add, the more of the model is pushed to the donor device. Simple and effective.

@@ -45,6 +45,10 @@ def load_checkpoint_with_placement(
         patcher = value if index == 0 else getattr(value, "patcher", None)
         if patcher is None:
             continue
+        if component is None and callable(getattr(patcher, "add_callback_with_key", None)):
+            from .clip_runtime_device_guard import route_output
+
+            route_output(value)
         patcher.cached_patcher_init = (
             load_checkpoint_with_placement,
             (ckpt_path, dict(device_config), dict(distorch_config or {}), index),
@@ -124,7 +128,7 @@ def patched_load_state_dict_guess_config(
             set_current_device(device_config.get("unet_device", original_main_device))
             diffusion_model = comfy.sd.load_diffusion_model_state_dict(
                 sd,
-                model_options=model_options,
+                model_options={**model_options, "load_device": torch.device(get_current_device())},
                 metadata=metadata,
                 disable_dynamic=unet_disable_dynamic,
             )
@@ -265,7 +269,7 @@ def patched_load_state_dict_guess_config(
                         tokenizer_data=clip_sd,
                         parameters=clip_params,
                         state_dict=clip_sd,
-                        model_options=te_model_options,
+                        model_options={**te_model_options, "load_device": clip_target_device},
                         disable_dynamic=clip_disable_dynamic,
                     )
 

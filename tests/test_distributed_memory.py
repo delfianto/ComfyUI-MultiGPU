@@ -237,21 +237,3 @@ class QuantizedAllocationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "allocation failure"):
             guarded(SimpleNamespace(device="cuda:1"), (), {"device": torch.device("cuda:0")})
         self.assertEqual(events, ["pause", "resume"])
-
-    def test_registration_is_optional_idempotent_and_only_changes_empty_like(self):
-        module = load_module("distributed_memory")
-        pause = Mock()
-        operation = torch.ops.aten.empty_like.default
-        other = object()
-        handler = lambda *_args: None
-        base = SimpleNamespace(_DISPATCH_TABLE={operation: handler, "other": other})
-        self.assertTrue(module.register_quantized_allocation_guard(base, pause))
-        guarded = base._DISPATCH_TABLE[operation]
-        self.assertIsNot(guarded, handler)
-        self.assertTrue(module.register_quantized_allocation_guard(base, pause))
-        self.assertIs(base._DISPATCH_TABLE[operation], guarded)
-        self.assertIs(base._DISPATCH_TABLE["other"], other)
-        self.assertFalse(module.register_quantized_allocation_guard(SimpleNamespace(), pause))
-        self.assertFalse(
-            module.register_quantized_allocation_guard(SimpleNamespace(_DISPATCH_TABLE={}), pause)
-        )

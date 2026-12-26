@@ -36,6 +36,9 @@ class DynamicLoadingTests(unittest.TestCase):
         modules = {
             "comfy": comfy,
             "comfy.model_patcher": model_patcher,
+            "comfy.patcher_extension": SimpleNamespace(
+                CallbacksMP=SimpleNamespace(ON_CLONE="clone")
+            ),
             "comfy.model_management": self.management,
         }
         self.imports = patch.dict(sys.modules, modules)
@@ -45,6 +48,16 @@ class DynamicLoadingTests(unittest.TestCase):
         assert spec is not None and spec.loader is not None
         self.guard = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.guard)
+
+    def bind(self, model):
+        instance = self.patcher()
+        instance.model = model
+        instance.patches = {}
+        instance.is_dynamic = lambda: True
+        instance.get_callbacks = Mock(return_value=[])
+        instance.add_callback_with_key = Mock()
+        self.guard.bind_deep_graph(instance)
+        return instance
 
     @staticmethod
     def deep_model():
@@ -61,38 +74,35 @@ class DynamicLoadingTests(unittest.TestCase):
         model, leaf = self.deep_model()
         with self.assertRaises(RecursionError):
             list(model.named_parameters())
-        self.guard.register_clip_dynamic_load_list_guard()
-        result = self.patcher._load_list(SimpleNamespace(model=model, patches={}), for_dynamic=True)
+        patcher = self.bind(model)
+        result = patcher._load_list(for_dynamic=True)
         self.native.assert_not_called()
         self.assertEqual(len(result), 1)
         self.assertIs(result[0][-2], leaf)
         self.assertEqual(result[0][:3], (False, -4, 4))
 
     def test_native_calls_forward_module_selection_unchanged(self):
-        self.guard.register_clip_dynamic_load_list_guard()
-        patcher = SimpleNamespace(model=torch.nn.Linear(2, 1))
+        patcher = self.bind(torch.nn.Linear(2, 1))
         for dynamic in (False, True):
             selected = set()
-            self.patcher._load_list(patcher, dynamic, "cpu", selected)
+            patcher._load_list(for_dynamic=dynamic, default_device="cpu", modules=selected)
             self.native.assert_called_with(
                 patcher, for_dynamic=dynamic, default_device="cpu", modules=selected
             )
 
     def test_wide_shallow_graph_uses_core_loading(self):
         model = torch.nn.ModuleList([torch.nn.Linear(1, 1) for _ in range(512)])
-        self.guard.register_clip_dynamic_load_list_guard()
-        patcher = SimpleNamespace(model=model, patches={})
-        self.patcher._load_list(patcher, for_dynamic=True)
-        self.native.assert_called_once_with(patcher, for_dynamic=True, default_device=None)
+        patcher = self.bind(model)
+        patcher._load_list(for_dynamic=True)
+        self.native.assert_called_once_with(patcher, for_dynamic=True)
 
     def test_deep_filter_skips_unselected_parent_before_dtype_change(self):
         model, leaf = self.deep_model()
         model.weight = torch.nn.Parameter(torch.ones(1))
         setattr(model, "weight_comfy_model_dtype", torch.float64)
-        self.guard.register_clip_dynamic_load_list_guard()
-        patcher = SimpleNamespace(model=model, patches={})
-        self.assertEqual(self.patcher._load_list(patcher, True, "cpu", set()), [])
-        rows = self.patcher._load_list(patcher, True, "cpu", {leaf})
+        patcher = self.bind(model)
+        self.assertEqual(patcher._load_list(True, "cpu", set()), [])
+        rows = patcher._load_list(True, "cpu", {leaf})
         self.assertEqual([row[-2] for row in rows], [leaf])
         self.assertEqual(model.weight.dtype, torch.float32)
         self.native.assert_not_called()
@@ -141,14 +151,11 @@ class DynamicLoadingTests(unittest.TestCase):
             ["weight"],
         )
 
-    def test_registration_is_idempotent_and_preserves_ordinary_and_legacy_calls(self):
-        self.assertTrue(self.guard.register_clip_dynamic_load_list_guard())
-        installed = self.patcher._load_list
-        self.assertFalse(self.guard.register_clip_dynamic_load_list_guard())
-        self.assertIs(self.patcher._load_list, installed)
-        ordinary = SimpleNamespace(model=torch.nn.Linear(2, 1))
-        self.assertEqual(installed(ordinary, for_dynamic=True, default_device="cpu"), "native")
+    def test_legacy_and_sibling_calls_stay_native(self):
+        original = self.patcher._load_list
         deep, _ = self.deep_model()
-        legacy = SimpleNamespace(model=deep)
-        self.assertEqual(installed(legacy, for_dynamic=False), "native")
+        patcher = self.bind(deep)
+        self.assertIs(self.patcher._load_list, original)
+        self.assertEqual(patcher._load_list(for_dynamic=False), "native")
+        self.assertEqual(self.patcher()._load_list(for_dynamic=True), "native")
         self.assertEqual(self.native.call_count, 2)

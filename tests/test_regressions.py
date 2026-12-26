@@ -4,7 +4,7 @@ import importlib.util
 import os
 import sys
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -212,25 +212,41 @@ class ClipTests(unittest.TestCase):
         finally:
             self.device = previous
 
+    def test_guard_follows_codec_clones_without_touching_siblings(self):
+        class Codec(self.clip_type):
+            def clone(self):
+                return Codec()
+
+        first = Codec()
+        untouched = Codec()
+        original = Codec.encode_from_tokens
+        self.module._guard_codec(first, self.guard)
+        second = first.clone()
+        self.assertEqual(second.encode_from_tokens("ok"), "cuda:1")
+        self.assertEqual(untouched.encode_from_tokens("ok"), "cuda:0")
+        self.assertIs(Codec.encode_from_tokens, original)
+
     def test_direct_and_scheduled_encoder_device(self):
-        self.module.install_clip_runtime_device_guard(self.guard)
         clip = self.clip_type()
+        self.module._guard_codec(clip, self.guard)
         self.assertEqual(clip.encode_from_tokens("ok"), "cuda:1")
         self.assertEqual(clip.encode_from_tokens_scheduled("ok"), "cuda:1")
         self.assertEqual(self.device, "cuda:0")
 
     def test_exception_restores_device_and_patch_is_idempotent(self):
-        self.module.install_clip_runtime_device_guard(self.guard)
+        clip = self.clip_type()
         original = self.clip_type.encode_from_tokens
-        self.module.install_clip_runtime_device_guard(self.guard)
+        self.module._guard_codec(clip, self.guard)
+        self.module._guard_codec(clip, self.guard)
         self.assertIs(original, self.clip_type.encode_from_tokens)
         with self.assertRaises(ValueError):
-            self.clip_type().encode_from_tokens_scheduled("error")
+            clip.encode_from_tokens_scheduled("error")
         self.assertEqual(self.device, "cuda:0")
 
     def test_alternating_encoders_do_not_capture_another_patchers_device(self):
-        self.module.install_clip_runtime_device_guard(self.guard)
         first, second = self.clip_type(), self.clip_type()
+        self.module._guard_codec(first, self.guard)
+        self.module._guard_codec(second, self.guard)
         first.patcher.load_device = "cuda:0"
         second.patcher.load_device = "cuda:1"
         for _ in range(4):
@@ -243,8 +259,8 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(self.device, "cuda:0")
 
     def test_vae_standard_tiled_and_exception_restoration(self):
-        self.module.install_vae_runtime_device_guard(self.guard)
         vae = self.vae_type()
+        self.module._guard_codec(vae, self.guard)
         for method in (vae.encode, vae.decode, vae.encode_tiled, vae.decode_tiled):
             self.assertEqual(method("ok"), "cuda:1")
             self.assertEqual(self.device, "cuda:0")
@@ -261,64 +277,17 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(allocation("cuda:0", 4, "cpu", ""), "#cuda:0;4;cpu")
         self.assertEqual(allocation("cuda:0", 0, "cpu", "cpu,*"), "cpu,*#cuda:0")
 
-    @staticmethod
-    def model(allocation=None, patches=()):
-        patcher = SimpleNamespace(model=SimpleNamespace(), model_patches_models=lambda: patches)
-        if allocation is not None:
-            patcher._distorch_v2_meta = {"full_allocation": allocation}
-        return patcher
-
-    def test_standard_and_empty_allocation_requests_preserve_core_contract(self):
-        module = load_module("compatibility")
-        core, distributed = Mock(return_value="core"), Mock()
-        loader = module.preserve_core_model_loading(core, distributed)
-        models = [self.model(), self.model("")]
-        self.assertEqual(
-            loader(iter(models), 123, force_full_load=True, future_option="preserved"), "core"
+    def test_static_output_uses_native_reload_and_preserves_other_outputs(self):
+        convert = load_module("compatibility").static_output
+        delegate = SimpleNamespace(model=object())
+        original = SimpleNamespace(
+            model=object(), is_dynamic=lambda: True, get_non_dynamic_delegate=lambda: delegate
         )
-        core.assert_called_once_with(models, 123, force_full_load=True, future_option="preserved")
-        distributed.assert_not_called()
-
-    def test_explicit_allocations_still_use_distributed_loader(self):
-        module = load_module("compatibility")
-        core, distributed = Mock(), Mock(return_value="distributed")
-        loader = module.preserve_core_model_loading(core, distributed)
-        models = [self.model(), self.model("#cuda:1;4;cpu")]
-        self.assertEqual(loader(models, memory_required=123), "distributed")
-        distributed.assert_called_once_with(models, memory_required=123)
-        core.assert_not_called()
-
-    def test_annotated_attached_model_uses_distributed_loader(self):
-        module = load_module("compatibility")
-        core, distributed = Mock(), Mock()
-        loader = module.preserve_core_model_loading(core, distributed)
-        models = [self.model(patches=[self.model("#cuda:1;4;cpu")])]
-        loader(models)
-        distributed.assert_called_once_with(models)
-        core.assert_not_called()
-
-    def test_shared_patch_cycles_preserve_core_and_propagate_errors(self):
-        module = load_module("compatibility")
-        model = self.model()
-        model.model_patches_models = lambda: [model]
-        core = Mock(side_effect=ValueError("core failure"))
-        distributed = Mock()
-        with self.assertRaisesRegex(ValueError, "core failure"):
-            module.preserve_core_model_loading(core, distributed)([model])
-        core.assert_called_once_with([model])
-        distributed.assert_not_called()
-
-    def test_distorch_patcher_restores_alias_on_exception(self):
-        module = load_module("compatibility")
-        dynamic, legacy = object(), object()
-        patcher = SimpleNamespace(CoreModelPatcher=dynamic, ModelPatcher=legacy)
-        with self.assertRaises(ValueError):
-            with module.legacy_patcher_for_distorch(patcher, True):
-                self.assertIs(patcher.CoreModelPatcher, legacy)
-                raise ValueError("loader failure")
-        self.assertIs(patcher.CoreModelPatcher, dynamic)
-        with module.legacy_patcher_for_distorch(patcher, False):
-            self.assertIs(patcher.CoreModelPatcher, dynamic)
+        self.assertEqual(convert((original, 2)), (delegate, 2))
+        for attr in ("first_stage_model", "cond_stage_model"):
+            wrapped = SimpleNamespace(patcher=original, **{attr: original.model})
+            self.assertIs(convert((wrapped,))[0].patcher, delegate)
+            self.assertIs(getattr(wrapped, attr), delegate.model)
 
 
 class LoaderTests(unittest.TestCase):
@@ -346,6 +315,7 @@ class LoaderTests(unittest.TestCase):
 
         provider = type("Provider", (), {"FUNCTION": "load", "load": load})
         package = SimpleNamespace(
+            cuda_device_guard=lambda *_args, **_kwargs: nullcontext(),
             get_current_text_encoder_device=lambda: state.device,
             set_current_text_encoder_device=lambda device: setattr(state, "device", device),
         )

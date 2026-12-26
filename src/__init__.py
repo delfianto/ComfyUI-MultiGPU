@@ -2,6 +2,7 @@ import json
 import logging
 import os
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MethodType
@@ -10,15 +11,16 @@ from typing import Any
 import comfy.memory_management
 import comfy.model_management as mm
 import comfy.model_patcher
-import comfy.sample as comfy_sample
 import folder_paths
 import torch
 
 from nodes import NODE_CLASS_MAPPINGS as GLOBAL_NODE_CLASS_MAPPINGS
 
 from .device_utils import (
-    get_device_list,
-    is_accelerator_available,
+    get_device_list as get_device_list,
+)
+from .device_utils import (
+    is_accelerator_available as is_accelerator_available,
 )
 from .device_utils import (
     soft_empty_cache_multigpu as soft_empty_cache_multigpu,
@@ -45,13 +47,13 @@ logger.propagate = False
 FOCUS_LOG_LEVEL = logging.INFO + 5
 logging.addLevelName(FOCUS_LOG_LEVEL, "FOCUS")
 
-if not hasattr(logging.Logger, "focus"):
+if not hasattr(logger, "focus"):
 
     def focus(self, message, *args, **kwargs):
         if self.isEnabledFor(FOCUS_LOG_LEVEL):
             self._log(FOCUS_LOG_LEVEL, message, args, **kwargs)
 
-    logging.Logger.focus = focus  # type: ignore[attr-defined]
+    logger.focus = MethodType(focus, logger)
 
 if not logger.handlers:
     log_level = logging.DEBUG if DEBUG_LOG else logging.INFO
@@ -195,75 +197,51 @@ def check_module_exists(module_path):
     return False
 
 
-current_device = mm.get_torch_device()
-current_text_encoder_device = mm.text_encoder_device()
-current_unet_offload_device = mm.unet_offload_device()
-_selector_defaults = {
-    "get_torch_device": current_device,
-    "text_encoder_device": current_text_encoder_device,
-    "unet_offload_device": current_unet_offload_device,
-}
-_saved_selectors = {}
-
-
-def _route_selector(name, device, override):
-    """Restore the provider we found when an explicit device scope ends."""
-    active = getattr(mm, name)
-    if str(device) == str(_selector_defaults[name]):
-        saved = _saved_selectors.pop(name, None)
-        if active is override and saved is not None:
-            setattr(mm, name, saved)
-    elif active is not override:
-        if name != "unet_offload_device" and str(device) != str(
-            _selector_defaults["get_torch_device"]
-        ):
-            _enable_runtime_guards()
-        _saved_selectors[name] = active
-        setattr(mm, name, override)
-
-
+_default_compute = mm.get_torch_device()
+_default_encoder = mm.text_encoder_device()
+_default_offload = mm.unet_offload_device()
+_current_device = ContextVar("multigpu.current_device", default=_default_compute)
+_current_text_encoder_device = ContextVar(
+    "multigpu.current_text_encoder_device", default=_default_encoder
+)
+_current_unet_offload_device = ContextVar(
+    "multigpu.current_unet_offload_device", default=_default_offload
+)
 _aimdo_readiness_cache = {}
 _aimdo_readiness_warning_keys = set()
-_aimdo_legacy_fallback_devices = set()
 
 
 def set_current_device(device):
     """Set the current device context for MultiGPU operations."""
-    global current_device
-    current_device = device
-    _route_selector("get_torch_device", device, get_torch_device_patched)
+    _current_device.set(device)
     logger.debug(f"[MultiGPU Initialization] current_device set to: {device}")
 
 
 def set_current_text_encoder_device(device):
     """Set the current text encoder device context for CLIP models."""
-    global current_text_encoder_device
-    current_text_encoder_device = device
-    _route_selector("text_encoder_device", device, text_encoder_device_patched)
+    _current_text_encoder_device.set(device)
     logger.debug(f"[MultiGPU Initialization] current_text_encoder_device set to: {device}")
 
 
 def set_current_unet_offload_device(device):
     """Set the current UNet offload device context."""
-    global current_unet_offload_device
-    current_unet_offload_device = device
-    _route_selector("unet_offload_device", device, unet_offload_device_patched)
+    _current_unet_offload_device.set(device)
     logger.debug(f"[MultiGPU Initialization] current_unet_offload_device set to: {device}")
 
 
 def get_current_device():
     """Get the current device context for MultiGPU operations at runtime."""
-    return current_device
+    return _current_device.get()
 
 
 def get_current_text_encoder_device():
     """Get the current text encoder device context for CLIP models at runtime."""
-    return current_text_encoder_device
+    return _current_text_encoder_device.get()
 
 
 def get_current_unet_offload_device():
     """Get the current UNet offload device context at runtime."""
-    return current_unet_offload_device
+    return _current_unet_offload_device.get()
 
 
 def _coerce_torch_device(device: Any) -> torch.device | None:
@@ -309,19 +287,6 @@ def cuda_device_guard(device, reason="runtime"):
             )
 
 
-def _get_runtime_device_from_model(model):
-    """Resolve the actual execution device from a model or patcher wrapper."""
-    if hasattr(model, "load_device"):
-        return getattr(model, "load_device")
-    patcher = getattr(model, "patcher", None)
-    if patcher is not None and hasattr(patcher, "load_device"):
-        return patcher.load_device
-    inner_model = getattr(model, "model", None)
-    if inner_model is not None and hasattr(inner_model, "load_device"):
-        return inner_model.load_device
-    return None
-
-
 @contextmanager
 def multigpu_runtime_device_guard(device, reason="runtime"):
     """Align MultiGPU logical device state with the real runtime device for inference."""
@@ -335,93 +300,6 @@ def multigpu_runtime_device_guard(device, reason="runtime"):
             yield _coerce_torch_device(target_device)
     finally:
         set_current_device(original_device)
-
-
-def get_torch_device_patched():
-    """Return MultiGPU-aware device selection for patched mm.get_torch_device."""
-    device = None
-    if (
-        not is_accelerator_available()
-        or mm.cpu_state == mm.CPUState.CPU
-        or "cpu" in str(current_device).lower()
-    ):
-        device = torch.device("cpu")
-    else:
-        devs = set(get_device_list())
-        device = (
-            torch.device(current_device) if str(current_device) in devs else torch.device("cpu")
-        )
-    logger.debug(
-        f"[MultiGPU Core Patching] get_torch_device_patched returning device: {device} (current_device={current_device})"
-    )
-    return device
-
-
-def text_encoder_device_patched():
-    """Return MultiGPU-aware text encoder device for patched mm.text_encoder_device."""
-    device = None
-    if (
-        not is_accelerator_available()
-        or mm.cpu_state == mm.CPUState.CPU
-        or "cpu" in str(current_text_encoder_device).lower()
-    ):
-        device = torch.device("cpu")
-    else:
-        devs = set(get_device_list())
-        device = (
-            torch.device(current_text_encoder_device)
-            if str(current_text_encoder_device) in devs
-            else torch.device("cpu")
-        )
-    logger.info(
-        f"[MultiGPU Core Patching] text_encoder_device_patched returning device: {device} (current_text_encoder_device={current_text_encoder_device})"
-    )
-    return device
-
-
-def unet_offload_device_patched():
-    """Return MultiGPU-aware UNet offload device for patched mm.unet_offload_device."""
-    device = None
-    if (
-        not is_accelerator_available()
-        or mm.cpu_state == mm.CPUState.CPU
-        or "cpu" in str(current_unet_offload_device).lower()
-    ):
-        device = torch.device("cpu")
-    else:
-        devs = set(get_device_list())
-        device = (
-            torch.device(current_unet_offload_device)
-            if str(current_unet_offload_device) in devs
-            else torch.device("cpu")
-        )
-    logger.debug(
-        f"[MultiGPU Core Patching] unet_offload_device_patched returning device: {device} (current_unet_offload_device={current_unet_offload_device})"
-    )
-    return device
-
-
-def _patch_model_management_current_stream():
-    """Make ComfyUI stream lookup honor the requested CUDA device."""
-    current_stream = getattr(mm, "current_stream", None)
-    if current_stream is None:
-        return False
-    if getattr(current_stream, "_multigpu_cuda_device_aware", False):
-        return True
-
-    def current_stream_device_aware(device):
-        target_device = _coerce_torch_device(device)
-        if target_device is not None and target_device.type == "cuda":
-            return torch.cuda.current_stream(device=target_device)
-        return current_stream(device)
-
-    current_stream_device_aware._multigpu_cuda_device_aware = True
-    current_stream_device_aware._multigpu_original = current_stream
-    mm.current_stream = current_stream_device_aware
-    logger.info(
-        "[MultiGPU] Patched comfy.model_management.current_stream to honor CUDA device arguments"
-    )
-    return True
 
 
 def _aimdo_device_ready(device):
@@ -475,147 +353,12 @@ def _aimdo_device_ready(device):
         return None
 
 
-def _extract_model_patcher_load_device(args, kwargs):
-    """Resolve the effective ModelPatcher load_device from current and future call shapes."""
-    if "load_device" in kwargs:
-        return kwargs["load_device"]
-    if len(args) >= 2:
-        return args[1]
-    get_torch_device = getattr(mm, "get_torch_device", None)
-    if callable(get_torch_device):
-        return get_torch_device()
-    return None
-
-
-def _patch_dynamic_model_patcher_for_aimdo_devices():
-    """Route DynamicVRAM only to CUDA devices aimdo actually initialized."""
-    dynamic_patcher = getattr(comfy.model_patcher, "ModelPatcherDynamic", None)
-    if dynamic_patcher is None:
-        return False
-    dynamic_new = getattr(dynamic_patcher, "__new__", None)
-    if not callable(dynamic_new):
-        return False
-    if getattr(dynamic_new, "_multigpu_aimdo_device_guard", False):
-        return False
-
-    def dynamic_patcher_new_with_aimdo_device_guard(cls, *args, **kwargs):
-        target_device = _coerce_torch_device(_extract_model_patcher_load_device(args, kwargs))
-        aimdo_ready = _aimdo_device_ready(target_device)
-        if (
-            getattr(comfy.memory_management, "aimdo_enabled", False)
-            and target_device is not None
-            and target_device.type == "cuda"
-            and target_device.index is not None
-            and aimdo_ready is not True
-        ):
-            if target_device.index not in _aimdo_legacy_fallback_devices:
-                reason = "no context" if aimdo_ready is False else "unverified context"
-                logger.warning(
-                    f"[MultiGPU] comfy_aimdo has {reason} for {target_device}; using legacy ModelPatcher"
-                )
-                _aimdo_legacy_fallback_devices.add(target_device.index)
-            return comfy.model_patcher.ModelPatcher(*args, **kwargs)
-
-        return dynamic_new(cls, *args, **kwargs)
-
-    dynamic_patcher_new_with_aimdo_device_guard._multigpu_aimdo_device_guard = True
-    dynamic_patcher_new_with_aimdo_device_guard._multigpu_original = dynamic_new
-    dynamic_patcher.__new__ = staticmethod(dynamic_patcher_new_with_aimdo_device_guard)
-    logger.info("[MultiGPU] Patched ModelPatcherDynamic to guard aimdo device coverage")
-    return True
-
-
-def _initialize_aimdo_visible_cuda_devices():
-    """Configure MultiGPU behavior around comfy-aimdo's initialized CUDA devices."""
-    if not getattr(comfy.memory_management, "aimdo_enabled", False):
-        logger.info(
-            "[MultiGPU] DynamicVRAM not enabled; skipping multi-device aimdo initialization"
-        )
-        return False
-    if not torch.cuda.is_available():
-        logger.info("[MultiGPU] CUDA unavailable; skipping multi-device aimdo initialization")
-        return False
-
-    device_ids = list(range(torch.cuda.device_count()))
-    ready_device_ids = []
-    unverified_device_ids = []
-    for device_id in device_ids:
-        ready = _aimdo_device_ready(torch.device("cuda", device_id))
-        if ready is None:
-            unverified_device_ids.append(device_id)
-            continue
-        if ready:
-            ready_device_ids.append(device_id)
-
-    if len(ready_device_ids) == len(device_ids):
-        logger.info(f"[MultiGPU] comfy_aimdo already initialized for CUDA devices {device_ids}")
-        return False
-
-    if ready_device_ids:
-        logger.warning(
-            "[MultiGPU] comfy_aimdo initialized CUDA devices "
-            f"{ready_device_ids}, not every visible device {device_ids}; "
-            "leaving initialized devices on DynamicVRAM and falling back per-device elsewhere"
-        )
-    elif unverified_device_ids:
-        logger.warning(
-            "[MultiGPU] comfy_aimdo readiness could not be verified for CUDA devices "
-            f"{unverified_device_ids}; falling back to legacy ModelPatcher per device"
-        )
-    else:
-        logger.warning(
-            "[MultiGPU] comfy_aimdo has no initialized CUDA devices; "
-            "falling back to legacy ModelPatcher per device"
-        )
-    _patch_dynamic_model_patcher_for_aimdo_devices()
-    # ComfyUI owns initialization and headroom. Never rebuild a live context
-    # when the readiness probe is unavailable, even on a single GPU.
-    return False
-
-
-def _patch_comfy_sample_runtime_device():
-    """Wrap Comfy sampling entrypoints so runtime device state matches the model load device."""
-    sample_fn = getattr(comfy_sample, "sample", None)
-    if callable(sample_fn) and not getattr(sample_fn, "_multigpu_runtime_device_guard", False):
-
-        def sample_with_runtime_device(model, *args, **kwargs):
-            runtime_device = _get_runtime_device_from_model(model)
-            with multigpu_runtime_device_guard(
-                runtime_device, reason=f"comfy.sample.sample:{type(model).__name__}"
-            ):
-                return sample_fn(model, *args, **kwargs)
-
-        sample_with_runtime_device._multigpu_runtime_device_guard = True
-        sample_with_runtime_device._multigpu_original = sample_fn
-        comfy_sample.sample = sample_with_runtime_device
-        logger.info("[MultiGPU] Patched comfy.sample.sample with runtime device guard")
-
-    sample_custom_fn = getattr(comfy_sample, "sample_custom", None)
-    if callable(sample_custom_fn) and not getattr(
-        sample_custom_fn, "_multigpu_runtime_device_guard", False
-    ):
-
-        def sample_custom_with_runtime_device(model, *args, **kwargs):
-            runtime_device = _get_runtime_device_from_model(model)
-            with multigpu_runtime_device_guard(
-                runtime_device, reason=f"comfy.sample.sample_custom:{type(model).__name__}"
-            ):
-                return sample_custom_fn(model, *args, **kwargs)
-
-        sample_custom_with_runtime_device._multigpu_runtime_device_guard = True
-        sample_custom_with_runtime_device._multigpu_original = sample_custom_fn
-        comfy_sample.sample_custom = sample_custom_with_runtime_device
-        logger.info("[MultiGPU] Patched comfy.sample.sample_custom with runtime device guard")
-
-
-if torch.cuda.device_count() > 1:
-    _patch_model_management_current_stream()
-_initialize_aimdo_visible_cuda_devices()
-
 from .checkpoint_multigpu import (
     CheckpointLoaderAdvancedDisTorch2MultiGPU,
     CheckpointLoaderAdvancedMultiGPU,
 )
+from .clip_dynamic_load_list_guard import bind_deep_graph as bind_deep_graph
+from .clip_runtime_device_guard import route_output as route_output
 from .distorch_2 import (
     analyze_safetensor_loading as analyze_safetensor_loading,
 )
@@ -909,23 +652,3 @@ logger.info(dash_line)
 logger.info(
     f"[MultiGPU] Registration complete. Final mappings: {', '.join(NODE_CLASS_MAPPINGS.keys())}"
 )
-
-from .clip_dynamic_load_list_guard import register_clip_dynamic_load_list_guard
-from .clip_runtime_device_guard import (
-    install_clip_runtime_device_guard,
-    install_vae_runtime_device_guard,
-)
-
-# Install before any workflow executes, including DisTorch2 and core-only CLIP loaders.
-register_clip_dynamic_load_list_guard()
-
-
-def _enable_runtime_guards():
-    """Only alternate execution devices need sampler and codec routing."""
-    _patch_comfy_sample_runtime_device()
-    install_clip_runtime_device_guard(multigpu_runtime_device_guard)
-    install_vae_runtime_device_guard(multigpu_runtime_device_guard)
-
-
-if torch.cuda.device_count() > 1 or str(current_text_encoder_device) != str(current_device):
-    _enable_runtime_guards()

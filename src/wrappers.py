@@ -8,7 +8,7 @@ import inspect
 import logging
 from typing import Any
 
-from .compatibility import fixed_allocation, legacy_patcher_for_distorch
+from .compatibility import fixed_allocation, static_output
 from .device_utils import get_device_list
 from .loader_execution import adapt_loader_execution
 from .lora_policy import MODES, lora_mode_input
@@ -147,12 +147,9 @@ def _create_distorch_safetensor_v2_override(
                     # Core selects Dynamic VRAM or its own fallback for this loader.
                     return (yield fn, args, clean_kwargs)
 
-                import comfy.model_patcher
-
                 if native_switch:
                     clean_kwargs["disable_dynamic"] = True
-                with legacy_patcher_for_distorch(comfy.model_patcher, not native_switch):
-                    out = yield fn, args, clean_kwargs
+                out = static_output((yield fn, args, clean_kwargs))
 
                 model_to_check = None
                 if hasattr(out[0], "model"):

@@ -1,7 +1,6 @@
 """Preserve provider execution contracts and isolate scopes between async steps."""
 
 import inspect
-import sys
 from collections.abc import Callable
 from functools import wraps
 from typing import Any, NamedTuple
@@ -14,7 +13,6 @@ class _LoaderState(NamedTuple):
     text_encoder_device: Any
     unet_offload_device: Any
     cuda_device: int | None
-    core_patcher: Any
 
 
 def _snapshot() -> _LoaderState:
@@ -24,13 +22,11 @@ def _snapshot() -> _LoaderState:
         get_current_unet_offload_device,
     )
 
-    patcher = sys.modules.get("comfy.model_patcher")
     return _LoaderState(
         get_current_device(),
         get_current_text_encoder_device(),
         get_current_unet_offload_device(),
         torch.cuda.current_device() if torch.cuda.is_initialized() else None,
-        getattr(patcher, "CoreModelPatcher", None),
     )
 
 
@@ -46,16 +42,13 @@ def _restore(state: _LoaderState):
     set_current_unet_offload_device(state.unet_offload_device)
     if state.cuda_device is not None:
         torch.cuda.set_device(state.cuda_device)
-    patcher: Any = sys.modules.get("comfy.model_patcher")
-    if patcher is not None and state.core_patcher is not None:
-        patcher.CoreModelPatcher = state.core_patcher
 
 
 class _ScopedAwaitable:
     """Save task-local loader state while returning ambient state to the executor.
 
-    CUDA's current device and CoreModelPatcher are thread/module state, so a
-    ContextVar alone cannot isolate them when a provider yields to another node.
+    CUDA's current device is thread state, so a
+    ContextVar alone cannot isolate it when a provider yields to another node.
     """
 
     def __init__(self, coroutine):
@@ -99,10 +92,37 @@ class _ScopedAwaitable:
 def adapt_loader_execution(provider, scoped_loader) -> Callable[..., Any]:
     """Keep synchronous providers synchronous; await async providers before output handling."""
 
+    from . import cuda_device_guard
+
+    def routed(self, args, kwargs):
+
+        target = kwargs.get("compute_device") or kwargs.get("device")
+        if target is None or not str(target).startswith("cuda:"):
+            out = yield from scoped_loader(self, *args, **kwargs)
+        else:
+            with cuda_device_guard(target, reason=provider.__name__):
+                out = yield from scoped_loader(self, *args, **kwargs)
+        if isinstance(out, (tuple, list)):
+            for index, value in enumerate(out):
+                patcher = getattr(value, "patcher", value)
+                if callable(getattr(patcher, "add_callback_with_key", None)):
+                    from .clip_runtime_device_guard import route_output
+
+                    routed_value = route_output(
+                        value,
+                        target if index == 0 else None,
+                        kwargs.get("offload_device") if index == 0 else None,
+                    )
+                    if routed_value is not value:
+                        out = list(out)
+                        out[index] = routed_value
+                        out = tuple(out)
+        return out
+
     if inspect.iscoroutinefunction(getattr(provider, getattr(provider, "FUNCTION", ""), None)):
 
         async def run(self, *args, **kwargs):
-            scope = scoped_loader(self, *args, **kwargs)
+            scope = routed(self, args, kwargs)
             try:
                 fn, call_args, call_kwargs = next(scope)
                 try:
@@ -126,7 +146,7 @@ def adapt_loader_execution(provider, scoped_loader) -> Callable[..., Any]:
 
     @wraps(scoped_loader)
     def synchronous(self, *args, **kwargs):
-        scope = scoped_loader(self, *args, **kwargs)
+        scope = routed(self, args, kwargs)
         try:
             fn, call_args, call_kwargs = next(scope)
             try:

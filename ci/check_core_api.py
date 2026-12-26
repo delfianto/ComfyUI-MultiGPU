@@ -151,6 +151,9 @@ def main():
         comfy.sd.VAE.decode,
         comfy.sd.CLIP.encode_from_tokens,
     )
+    traversal = mp.ModelPatcherDynamic._load_list
+    native_size = mp.ModelPatcher.model_size
+    constructor = mp.ModelPatcherDynamic.__new__
     scheduler = mm.load_models_gpu
     with tempfile.TemporaryDirectory(prefix="mgpu-api-") as directory:
         Path(directory, "ComfyUI-MultiGPU").symlink_to(Path(__file__).resolve().parents[1])
@@ -191,9 +194,9 @@ def main():
     ordinary = patcher.clone()
     setattr(patcher, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
     register(patcher)
-    dispatch = mm.load_models_gpu
+    assert mp.ModelPatcherDynamic._load_list is traversal
     register(patcher)
-    assert mm.load_models_gpu is dispatch
+    assert mm.load_models_gpu is scheduler
     mm.load_models_gpu([])
     temporary = patcher.clone()
     probe = weakref.ref(temporary)
@@ -249,6 +252,8 @@ def main():
                 p.numel() * p.element_size() for p in network.parameters() if p.device == compute
             )
             assert distributed.loaded_size() == compute_bytes
+            assert distributed.model_size() == compute_bytes
+            assert mm.LoadedModel(distributed).model_memory_required(compute) == 0
             assert distributed.partially_load(compute) == 0
             freed = distributed.partially_unload(torch.device("cpu"), 1)
             if donor == "cpu":
@@ -299,12 +304,28 @@ def main():
     assert selectors == (mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device)
     if donor:
         with implementation.multigpu_runtime_device_guard("cpu"):
-            assert mm.get_torch_device() == torch.device("cpu")
+            assert selectors == (
+                mm.get_torch_device,
+                mm.text_encoder_device,
+                mm.unet_offload_device,
+            )
+            assert implementation.get_current_device() == torch.device("cpu")
             with implementation.multigpu_runtime_device_guard("cuda:0"):
                 assert mm.get_torch_device() == torch.device("cuda:0")
-            assert mm.get_torch_device() == torch.device("cpu")
+            assert implementation.get_current_device() == torch.device("cpu")
         assert mm.get_torch_device is selectors[0]
-    print(f"Stable API import passed: {len(required)} loader schemas and patched core signatures")
+    assert constructor is mp.ModelPatcherDynamic.__new__
+    assert mp.ModelPatcher.model_size is native_size
+    assert scheduler is mm.load_models_gpu
+    assert single == (mm.free_memory, mm.current_stream)
+    assert traversal is mp.ModelPatcherDynamic._load_list
+    assert runtime == (
+        comfy.sample.sample,
+        comfy.sample.sample_custom,
+        comfy.sd.VAE.decode,
+        comfy.sd.CLIP.encode_from_tokens,
+    )
+    print(f"Stable API import passed: {len(required)} loader schemas and unchanged core functions")
 
 
 def check_lora_switches(mp, mm, register, mode):

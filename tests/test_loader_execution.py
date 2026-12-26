@@ -107,7 +107,7 @@ class LoaderExecutionTests(unittest.TestCase):
         provider = SimpleNamespace(device="cuda:0")
 
         def fail(*_args, **_kwargs):
-            self.assertEqual(provider.device, "cuda:1")
+            self.assertEqual(str(provider.device), "cuda:1")
             raise RuntimeError("provider failed")
 
         nodes = SimpleNamespace(
@@ -225,7 +225,7 @@ class LoaderExecutionTests(unittest.TestCase):
                         def verify(state_key=state_key, factory=factory, distributed=distributed):
                             self.assertEqual(self.state[state_key], "cuda:1")
                             if "safetensor_v2" in factory and distributed:
-                                self.assertIs(self.patcher.CoreModelPatcher, self.legacy)
+                                self.assertIs(self.patcher.CoreModelPatcher, self.core)
 
                         async def load(
                             _self,
@@ -360,7 +360,6 @@ class LoaderExecutionTests(unittest.TestCase):
             self.registration.assert_not_called()
             self.assertFalse(hasattr(result[0], "_distorch_v2_meta"))
             self.assert_restored()
-            expected = self.legacy
             self.registration.side_effect = ValueError("setup failure")
             with self.assertRaisesRegex(ValueError, "setup failure"):
                 await node.override(compute_device="cuda:1", virtual_vram_gb=1.0)

@@ -1,44 +1,100 @@
-"""Keep MultiGPU's logical execution device aligned with the CLIP patcher."""
+"""Device routing belongs to returned models, never to core classes."""
 
 from functools import wraps
+from types import MethodType
 
-import comfy.sd
-
-
-def install_clip_runtime_device_guard(runtime_guard):
-    # Loader overrides choose CLIP's load_device, but restore the global device
-    # afterward. FP8 comfy_kitchen operations consult that global device while
-    # encoding; it must follow CLIP rather than the diffusion model's GPU.
-    for method_name in ("encode_from_tokens_scheduled", "encode_from_tokens"):
-        original = getattr(comfy.sd.CLIP, method_name)
-        if getattr(original, "_multigpu_clip_runtime_guard", False):
-            continue
-
-        def wrap_encode(fn):
-            @wraps(fn)
-            def encode(self, *args, **kwargs):
-                with runtime_guard(self.patcher.load_device, reason=f"CLIP.{fn.__name__}"):
-                    return fn(self, *args, **kwargs)
-
-            setattr(encode, "_multigpu_clip_runtime_guard", True)
-            return encode
-
-        setattr(comfy.sd.CLIP, method_name, wrap_encode(original))
+import torch
 
 
-def install_vae_runtime_device_guard(runtime_guard):
-    for method_name in ("encode", "decode", "encode_tiled", "decode_tiled"):
-        original = getattr(comfy.sd.VAE, method_name, None)
-        if original is None or getattr(original, "_multigpu_vae_runtime_guard", False):
-            continue
+def _guard_codec(codec, runtime_guard, allocation_guard=None):
+    if getattr(codec, "_mgpu_routed", False):
+        return
+    is_clip = hasattr(codec, "encode_from_tokens")
+    methods = (
+        ("encode_from_tokens_scheduled", "encode_from_tokens")
+        if is_clip
+        else ("encode", "decode", "encode_tiled", "decode_tiled")
+    )
 
-        def wrap_vae(fn):
-            @wraps(fn)
-            def run(self, *args, **kwargs):
-                with runtime_guard(self.device, reason=f"VAE.{fn.__name__}"):
-                    return fn(self, *args, **kwargs)
+    def guarded(method):
+        @wraps(method)
+        def call(self, *args, **kwargs):
+            target = self.patcher.load_device if is_clip else self.device
+            from contextlib import nullcontext
 
-            setattr(run, "_multigpu_vae_runtime_guard", True)
-            return run
+            scope = allocation_guard(self.patcher) if allocation_guard else nullcontext()
+            with runtime_guard(target, reason=method.__name__), scope:
+                return method(self, *args, **kwargs)
 
-        setattr(comfy.sd.VAE, method_name, wrap_vae(original))
+        return call
+
+    for name in methods:
+        fn = getattr(type(codec), name, None)
+        if callable(fn):
+            setattr(codec, name, MethodType(guarded(fn), codec))
+    clone = getattr(type(codec), "clone", None)
+    if callable(clone):
+
+        def clone_routed(self, *args, **kwargs):
+            result = clone(self, *args, **kwargs)
+            _guard_codec(result, runtime_guard, allocation_guard)
+            return result
+
+        codec.clone = MethodType(clone_routed, codec)
+    codec._mgpu_routed = True
+
+
+def _sample_on_device(executor, *args, **kwargs):
+    from . import multigpu_runtime_device_guard
+    from .distributed_memory import allocation_scope
+
+    patcher = executor.class_obj.model_patcher
+    device = patcher.load_device
+    with multigpu_runtime_device_guard(device, reason="outer_sample"), allocation_scope(patcher):
+        return executor(*args, **kwargs)
+
+
+def route_output(value, target=None, offload=None):
+    from comfy.patcher_extension import WrappersMP
+
+    from . import _aimdo_device_ready, multigpu_runtime_device_guard
+    from .clip_dynamic_load_list_guard import bind_deep_graph
+
+    original = patcher = getattr(value, "patcher", value)
+    device = torch.device(target) if target and target != "default" else patcher.load_device
+    if patcher.is_dynamic() and (
+        device.type == "cpu" or (device.type == "cuda" and not _aimdo_device_ready(device))
+    ):
+        patcher = patcher.get_non_dynamic_delegate()
+    if device != patcher.load_device:
+        if device.type == "cpu":
+            patcher.load_device = device
+            patcher.offload_device = device
+        else:
+            patcher = patcher.deepclone_multigpu(new_load_device=device)
+            if hasattr(patcher, "register_load_device"):
+                patcher.register_load_device(device)
+    if offload is not None:
+        patcher.offload_device = torch.device(offload)
+    if original is value:
+        value = patcher
+    else:
+        value.patcher = patcher
+        for attr in ("first_stage_model", "cond_stage_model", "model"):
+            if getattr(value, attr, None) is original.model:
+                setattr(value, attr, patcher.model)
+        if hasattr(value, "first_stage_model"):
+            value.device = device
+
+    bind_deep_graph(patcher)
+    if device.type == "cuda" and torch.cuda.device_count() > 1:
+        if value is patcher:
+            if not patcher.get_wrappers(WrappersMP.OUTER_SAMPLE, "multigpu.device"):
+                patcher.add_wrapper_with_key(
+                    WrappersMP.OUTER_SAMPLE, "multigpu.device", _sample_on_device
+                )
+        elif hasattr(value, "encode_from_tokens") or hasattr(value, "first_stage_model"):
+            from .distributed_memory import allocation_scope
+
+            _guard_codec(value, multigpu_runtime_device_guard, allocation_scope)
+    return value

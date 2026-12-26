@@ -185,7 +185,7 @@ class WanVideoModelLoader:
 
         try:
             set_current_device(compute_device)
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(compute_device)
 
             loader_module.device = compute_device_to_be_patched
 
@@ -329,7 +329,7 @@ class WanVideoSampler:
 
         try:
             set_current_device(compute_device)
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(compute_device)
             sampler_module.device = compute_device_to_be_patched
 
             transformer = model.model.diffusion_model
@@ -907,7 +907,7 @@ class WanVideoImageToVideoEncode:
         try:
             set_current_device(load_device)
 
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(load_device or mm.get_torch_device())
             encoder_module.device = compute_device_to_be_patched
 
             encoder_module.offload_device = mm.unet_offload_device()
@@ -1041,7 +1041,7 @@ class WanVideoDecode:
 
         try:
             set_current_device(load_device)
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(load_device or mm.get_torch_device())
             decode_module.device = compute_device_to_be_patched
 
             return original_decode.decode(
@@ -1159,7 +1159,7 @@ class WanVideoVACEEncode:
 
         try:
             set_current_device(load_device)
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(load_device or mm.get_torch_device())
             encode_module.device = compute_device_to_be_patched
 
             return original_encode.process(
@@ -1289,7 +1289,7 @@ class WanVideoEncode:
 
         try:
             set_current_device(load_device)
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(load_device or mm.get_torch_device())
             encode_module.device = compute_device_to_be_patched
 
             return original_encode.encode(
@@ -1401,7 +1401,7 @@ class WanVideoClipVisionEncode:
 
         try:
             set_current_device(load_device)
-            compute_device_to_be_patched = mm.get_torch_device()
+            compute_device_to_be_patched = torch.device(load_device or mm.get_torch_device())
             encode_module.device = compute_device_to_be_patched
 
             return original_encode.process(

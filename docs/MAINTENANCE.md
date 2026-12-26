@@ -67,10 +67,11 @@ registry contract. Dynamic logger methods use an explicit `Any` boundary.
 
 ## ComfyUI 0.50 compatibility
 
-DisTorch uses the core VRAM state and full-load override to select the weight
-budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
-The regression suite covers all four scheduling branches and forced full loads.
-All 67 unit tests and the CPU audit passed against the installed 0.50.0 build.
+ComfyUI owns the scheduling loop for every loader, including fixed splits.
+The API audit checks that model loading, eviction, stream lookup, device
+selectors, sampling, dynamic traversal and codec methods retain their original
+identities after registration and after exercising fixed placement.
+All 64 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -93,7 +94,9 @@ nonrecursive loading. An empty selection skips all modules. ComfyUI owns
 AIMDO initialization and headroom. Missing or unverified contexts fall back
 to the legacy patcher. Empty allocations skip DisTorch hook installation.
 For explicit splits, loaders exposing `disable_dynamic` use that option.
-Other safetensor loaders still require a scoped patcher override.
+Other dynamic loaders use the patcher's native `get_non_dynamic_delegate()`
+reload factory. This can read the weights a second time and requires a provider
+with reload support.
 
 ### Scope of core integrations
 
@@ -104,19 +107,25 @@ and unload methods. The fork leaves `ModelPatcher` class methods and
 `soft_empty_cache` unchanged. Core cache clears no longer trigger a
 MultiGPU executor reset.
 
-Device selectors are temporarily replaced for explicit nondefault selections.
-Restoration includes provider failures and async suspension. WanVideo also
-restores provider module devices after a failed call. Sampler, CLIP and VAE
-runtime guards are installed only for alternate execution devices. Single
-GPU installations keep native stream selection, free-memory handling and
-quantized allocation dispatch.
+ComfyUI owns dependency order, clone cleanup, inference headroom and the
+loaded model registry. Each fixed patcher reports its planned compute bytes
+through `model_size` and measured resident compute bytes through `loaded_size`.
+DisTorch reserves additional GPU donor storage during partial loading.
+Explicit ejection protects currently active models. Donor eviction runs
+during these reservations and no longer intercepts unrelated memory requests.
 
-Two shared integration points remain in the ordinary single-GPU setup.
-The DynamicVRAM traversal guard covers deep core graphs at startup.
-The first fixed split installs a `load_models_gpu` dispatcher for per-device
-reservations and explicit ejection. Requests without a fixed patcher or
-fixed attachment continue through the previous loader. Multi-GPU systems
-retain cross-device eviction, stream and quantized allocation guards.
+Device choices use task-local state, CUDA device scopes and native patcher
+retargeting. On multi-GPU systems the sampler uses ComfyUI's `OUTER_SAMPLE`
+wrapper and codec guards follow returned instances and their clones.
+Only explicit GPU donor execution scopes intercept packed cross-device
+allocations. The fork leaves the global tensor dispatch table intact.
+The optional WanVideo adapter still temporarily selects its provider's
+module-level device and restores it after the call.
+
+The iterative traversal fallback binds only to deep dynamic models returned
+by this fork and follows their clones. Core-only loaders use native traversal.
+The single-card audit covers CPU offload and restoration. Testing two physical
+GPUs together remains outstanding for these changes.
 
 Only cast-capable layers are eligible for donor placement. Unpatched blocks
 move directly to the assigned device, including packed weights and scales.
@@ -185,14 +194,14 @@ Severity is this fork's assessment; upstream does not assign severity labels.
 | Critical | [#187](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/187), [#210](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/210), [#218](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/218), [#220](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/220); [PR #216](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/216) | CUDA peer-access probing can fail or crash. | Prefer Torch's peer API; resolve CUDA runtime libraries; probe failures return false. CPU regressions cover success, failure, caching, and platform candidates. |
 | Critical | [#211](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/211), [#213](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/213), [#222](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/222) | Cross-device DLPack exports can conflict with kernel device/stream handling. | Keep native comfy-kitchen exports; the obsolete DLPack shim was removed in the stable API audit below. |
 | Critical | Local FP8 CLIP crash; [#189](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/189) related symptoms | CLIP/VAE inference can execute under the wrong current device. | Guard direct/scheduled CLIP and standard/tiled VAE inference with their real load device; restore state on exceptions. CPU regressions and local dual-GPU generation pass. |
-| Critical | [#184](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/184); [PR #183](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/183) | DynamicVRAM stack overflow, including graphs without MultiGPU nodes. | Install the traversal guard at startup for DisTorch2 and core loaders; correct parent classification and shared-module traversal. Deep-graph CPU tests and local empty-allocation DisTorch2 generation pass. See [validation](#dynamic-loading-validation-2026-10-10). |
+| Critical | [#184](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/184); [PR #183](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/183) | DynamicVRAM stack overflow, including graphs without MultiGPU nodes. | Bind the traversal guard only to deep MultiGPU outputs; correct parent classification and shared-module traversal. Deep-graph CPU tests and local empty-allocation DisTorch2 generation pass. See [validation](#dynamic-loading-validation-2026-10-10). |
 | Critical | [#219](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/219) | With kitchen 0.2.31, WanAnimate GPU/int8 cache reportedly kills the process without a Python traceback. | Native DLPack is preserved on kitchen 0.2.37. Local 49-frame GPU/int8 and 81-frame CPU/default generation pass; 81-frame GPU/int8 returns recoverable OOM. See [validation](#wananimate-cache-validation-2026-10-10). |
 | High | Local code finding: older GGUF wrappers | Provider calls and result processing could fail before device restoration. | Protect setup, loading, and metadata handling in all four older wrappers. Regressions cover setup/provider/output errors and preserve the previous device. |
 | High | [#203](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/203) | Async/await errors prevent generation; wrappers assumed synchronous providers. | Preserve synchronous/async execution contracts across all loader wrapper families; await before processing results. Restore device and patcher state between async steps, on errors, and on cancellation. Local executor probes pass; the report supplies no exact graph/provider version to replay. See [validation](#loader-execution-validation-2026-10-10). |
 | High | [#185](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/185) | Switching encoders on GPU 1 reportedly produces garbled output after two or three runs, particularly Flux.2 Klein FP8. | Preserve core loading for ordinary/empty-allocation requests after DisTorch installs its patches; restore CLIP loader device selection on failures. Repeated encoder and two-stage generation tests pass with mixed-FP8 Qwen3-8B: conditioning and output pixels match exactly across runs and loader modes. See [validation](#repeated-clip-validation-2026-10-10). |
 | High | [#209](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/209) | MiniMax H3 mixed INT8/INT4 donor allocation reportedly leaves GPU 1 nearly empty. Combined local runs also exposed donor-memory OOM and a native allocation-recording crash. | Legacy patcher allocation places real packed weights and metadata on the donor. Reserve storage on every assigned GPU; evict unused donor residents; pause recording around cross-GPU quantized metadata allocation. Both installed diffusion variants and the INT4 encoder pass placement/reload tests; consecutive AV sampling and decoding pass. See [validation](#minimax-mixed-quantization-validation-2026-10-10). |
 | High | [#202](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/202)/[#186](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/186); [PR #195](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/195) | aimdo initialization can omit visible GPUs or disturb existing contexts/headroom. | Use contexts initialized by ComfyUI and retain per-device legacy fallback when readiness cannot be verified. |
-| High | [#191](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/191) | DynamicVRAM bypasses DisTorch2 donor placement through the patched legacy loading path. | Use legacy ModelPatcher when loading explicitly distributed models; ordinary loaders keep DynamicVRAM. Restore patcher alias and loader device state on errors. Local FLUX donor placement and regressions pass. |
+| High | [#191](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/191) | DynamicVRAM bypasses DisTorch2 donor placement through the patched legacy loading path. | Use legacy ModelPatcher when loading explicitly distributed models; ordinary loaders keep DynamicVRAM. Use core delegates and restore loader device state on errors. Local FLUX donor placement and regressions pass. |
 | High | [#196](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/196); [PR #198](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/198) | Parameter estimates evaluate parametrized weights or miscount tied/packed storage. | Count unique underlying parameters by physical nbytes. Tests cover weight_norm, tied parameters, and packed storage; buffers and allocator overhead remain outside this estimate. |
 | Medium | [#188](https://github.com/pollockjj/ComfyUI-MultiGPU/issues/188); [PR #200](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/200) | Florence2 wrapper schema/arguments drift from the provider; current loaders also consult the text-encoder device. | Delegate provider schema and arguments; set and restore both device selectors. Both actual Florence2-base loaders generate captions on cuda:1. See [validation](#optional-provider-validation-2026-10-10). |
 | Medium | [PR #217](https://github.com/pollockjj/ComfyUI-MultiGPU/pull/217) | Alternative ComfyUI-GGUF-Loader provider is not recognized. | Recognize the additional provider while retaining city96 support. Its actual Qwen3-VL Q4 loader and text encoding pass on cuda:1. See [validation](#optional-provider-validation-2026-10-10). |
@@ -207,8 +216,7 @@ WanVideo/LTX feature requests are outside this crash-fix tracker;
 
 ## Source layout
 
-Runtime Python modules live in `src/`; `src/__init__.py` registers nodes and
-installs the compatibility patches. Tests remain in `tests/`, CI utilities in
+Runtime Python modules live in `src/`. The entry point `src/__init__.py` registers nodes. Tests remain in `tests/`, CI utilities in
 `ci/`, and type contracts in `typings/`.
 
 The root `__init__.py` exposes node mappings and forwards historical helper
@@ -295,8 +303,8 @@ Animated outputs are under
 Upstream PR #183 installed the nonrecursive `_load_list` guard only inside the
 standard MultiGPU CLIP wrappers. DisTorch2 with an empty allocation string keeps
 DynamicVRAM enabled and could reach the unguarded loader when those wrappers
-had never run. The fork now installs the guard once during custom-node startup;
-per-node installation is removed. Wide, shallow graphs and non-dynamic calls
+had never run. The earlier fork installed the guard during startup. See the current scope above.
+Wide, shallow graphs and non-dynamic calls
 delegate to core.
 
 The fallback now checks descendant parameters even when a parent has no direct

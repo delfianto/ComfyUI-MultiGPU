@@ -118,25 +118,29 @@ def _safe_dynamic_load_list(self, default_device=None, modules=None):
     return loading
 
 
-def register_clip_dynamic_load_list_guard():
-    patcher = comfy.model_patcher.ModelPatcherDynamic
-    original = patcher._load_list
-    if getattr(original, _PATCH_MARKER, False):
-        return False
+def bind_deep_graph(patcher):
+    """Only a returned deep model needs the iterative traversal fallback."""
+    from functools import partial
+    from weakref import proxy
 
-    def guarded_load_list(self, for_dynamic=False, default_device=None, modules=None):
-        if for_dynamic and _graph_requires_guard(self.model):
-            logger.info("[MultiGPU] Using non-recursive ModelPatcherDynamic._load_list guard")
-            return _safe_dynamic_load_list(self, default_device=default_device, modules=modules)
+    from comfy.patcher_extension import CallbacksMP
 
-        # Older cores have no modules keyword. An empty selection means load nothing.
-        if modules is None:
-            return original(self, for_dynamic=for_dynamic, default_device=default_device)
-        return original(
-            self, for_dynamic=for_dynamic, default_device=default_device, modules=modules
-        )
+    if not hasattr(patcher.model, "_modules"):
+        return
+    if not patcher.is_dynamic() or not _graph_requires_guard(patcher.model):
+        return
+    patcher._load_list = partial(_guarded_load_list, proxy(patcher))
+    if not patcher.get_callbacks(CallbacksMP.ON_CLONE, _PATCH_MARKER):
+        patcher.add_callback_with_key(CallbacksMP.ON_CLONE, _PATCH_MARKER, _bind_clone)
 
-    setattr(guarded_load_list, _PATCH_MARKER, True)
-    patcher._load_list = guarded_load_list
-    logger.info("[MultiGPU] Registered ModelPatcherDynamic._load_list guard")
-    return True
+
+def _bind_clone(_parent, clone):
+    bind_deep_graph(clone)
+
+
+def _guarded_load_list(patcher, for_dynamic=False, default_device=None, modules=None):
+    if for_dynamic:
+        return _safe_dynamic_load_list(patcher, default_device=default_device, modules=modules)
+    return patcher.__class__._load_list(
+        patcher, for_dynamic=for_dynamic, default_device=default_device, modules=modules
+    )
