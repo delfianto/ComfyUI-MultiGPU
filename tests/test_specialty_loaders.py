@@ -286,7 +286,7 @@ class SpecialtyLoaderTests(unittest.TestCase):
 
         raw_model = SimpleNamespace()
 
-        def make_dynamic_patcher(inner=raw_model):
+        def make_dynamic_patcher(inner: object = raw_model):
             static_clone = SimpleNamespace(
                 model=inner,
                 load_device=torch.device("cuda:0"),
