@@ -71,7 +71,7 @@ ComfyUI owns the scheduling loop for every loader, including fixed splits.
 The API audit checks that model loading, eviction, stream lookup, device
 selectors, sampling, dynamic traversal and codec methods retain their original
 identities after registration and after exercising fixed placement.
-All 69 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 73 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -169,8 +169,13 @@ retargeting. On multi-GPU systems the sampler uses ComfyUI's `OUTER_SAMPLE`
 wrapper and codec guards follow returned instances and their clones.
 Only explicit GPU donor execution scopes intercept packed cross-device
 allocations. The fork leaves the global tensor dispatch table intact.
-The optional WanVideo adapter still temporarily selects its provider's
-module-level device and restores it after the call.
+The optional WanVideo adapters inherit their provider schemas (checked against
+WanVideoWrapper 1.4.8, `a7439db`), forward named arguments while preserving
+saved device sockets and `vace_model` aliasing, and scope temporary
+provider-local `device`, `offload_device` and `mm.get_torch_device()` overrides
+only around calls that read them, leaving ComfyUI's global selectors unchanged.
+WanVideoWrapper is not installed in the live service, so full WanVideoWrapper
+inference remains untested.
 
 The iterative traversal fallback binds only to deep dynamic models returned
 by this fork and follows their clones. Core-only loaders use native traversal.
