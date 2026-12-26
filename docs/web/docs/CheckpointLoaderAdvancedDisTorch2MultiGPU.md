@@ -18,6 +18,7 @@ This node automatically detects models located in the `ComfyUI/models/checkpoint
 | `vae_device` | `STRING` | Target device for the VAE component (e.g., 'cuda:0', 'cuda:1', 'cpu'). |
 | `unet_expert_mode_allocations` | `STRING` | Advanced UNet allocation string for expert device/ratio distributions. |
 | `clip_expert_mode_allocations` | `STRING` | Advanced CLIP allocation string for expert device/ratio distributions. |
+| `lora_mode` | `COMBO` | Fixed splits only. Use `merged` (default) at load, `runtime` on eligible layers during execution, or `auto` for runtime patches on packed ComfyUI and FP8 base weights. |
 | `high_precision_loras` | `BOOLEAN` | Whether to use high-precision LoRA patches (default: true). |
 
 ## Outputs

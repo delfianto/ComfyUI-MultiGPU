@@ -43,6 +43,12 @@ Automatic mode requires a loader with CPU offload enabled.
 Leave the expert field empty and set virtual VRAM to zero to keep the default
 ComfyUI patcher, including DynamicVRAM when available.
 
+### LoRA application
+
+For fixed splits, set `lora_mode` on the model loader. The default `merged` applies patches once during loading. Choose `runtime` to apply patches during each forward pass on compatible layers. Choose `auto` to limit runtime application to packed ComfyUI tensors and FP8 base weights. The adapter can use ordinary FP16 or BF16 weights.
+
+Runtime application avoids writing the update back into quantized storage and can cost extra time per step. Layers that change shape, lack casting support or require forced patching still merge. Native placement, including `expert_mode_allocations=auto`, follows ComfyUI’s own patch policy.
+
 ### Manual placement
 
   - **Normal Mode**: The standard `virtual_vram_gb` slider continues to let you select one donor device (like your system's RAM) to offload to. The more virtual VRAM you add, the more of the model is pushed to the donor device. Simple and effective.

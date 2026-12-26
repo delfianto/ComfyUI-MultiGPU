@@ -11,6 +11,7 @@ from typing import Any
 from .compatibility import legacy_patcher_for_distorch
 from .device_utils import get_device_list
 from .loader_execution import adapt_loader_execution
+from .lora_policy import MODES, lora_mode_input
 
 logger: Any = logging.getLogger("MultiGPU")
 
@@ -62,6 +63,7 @@ def _create_distorch_safetensor_v2_override(
                 },
             )
             inputs["optional"]["eject_models"] = ("BOOLEAN", {"default": eject_models_default})
+            inputs["optional"]["lora_mode"] = lora_mode_input()
             return inputs
 
         CATEGORY = "multigpu/distorch_2"
@@ -76,10 +78,11 @@ def _create_distorch_safetensor_v2_override(
             donor_device="cpu",
             expert_mode_allocations="",
             eject_models=eject_models_default,
+            lora_mode="merged",
             **kwargs,
         ):
             device_value = kwargs.get(device_param_name)
-            settings_str = f"{device_value}{virtual_vram_gb}{donor_device}{expert_mode_allocations}{eject_models}"
+            settings_str = f"{device_value}{virtual_vram_gb}{donor_device}{expert_mode_allocations}{eject_models}{lora_mode}"
             current_hash = hashlib.sha256(settings_str.encode()).hexdigest()
 
             if not hasattr(cls, "_last_hash"):
@@ -97,6 +100,7 @@ def _create_distorch_safetensor_v2_override(
             donor_device="cpu",
             expert_mode_allocations="",
             eject_models=eject_models_default,
+            lora_mode="merged",
             **kwargs,
         ):
 
@@ -132,6 +136,8 @@ def _create_distorch_safetensor_v2_override(
                 if apply_device_kwarg_workaround:
                     clean_kwargs["device"] = "default"
 
+                if lora_mode not in MODES:
+                    raise ValueError(f"Unknown LoRA mode {lora_mode!r}")
                 automatic = (expert_mode_allocations or "").strip().lower() == "auto"
                 if automatic and donor_device != "cpu":
                     raise ValueError("Automatic offload requires a CPU donor")
@@ -179,6 +185,7 @@ def _create_distorch_safetensor_v2_override(
                     model_to_check._distorch_v2_meta = {
                         "full_allocation": full_allocation,
                         "eject_models": eject_models,
+                        "lora_mode": lora_mode,
                     }
                     register_patched_safetensor_modelpatcher(model_to_check)
 

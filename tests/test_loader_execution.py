@@ -295,6 +295,21 @@ class LoaderExecutionTests(unittest.TestCase):
         ):
             asyncio.run(exercise())
 
+    def test_lora_mode_is_local_to_placement_and_changes_cache_key(self):
+        def load(_self):
+            return (SimpleNamespace(model=SimpleNamespace()),)
+
+        node = self.node("override_class_with_distorch_safetensor_v2", load)
+        keys = set()
+        for mode in ("auto", "runtime", "merged"):
+            (model,) = node.override(compute_device="cuda:0", lora_mode=mode)
+            self.assertEqual(model._distorch_v2_meta["lora_mode"], mode)
+            keys.add(node.IS_CHANGED(compute_device="cuda:0", lora_mode=mode))
+        self.assertEqual(len(keys), 3)
+        with self.assertRaises(ValueError):
+            node.override(lora_mode="other")
+        self.assert_restored()
+
     def test_auto_uses_native_budget_without_installing_hooks(self):
         def load(_self):
             self.assertIs(self.patcher.CoreModelPatcher, self.legacy)

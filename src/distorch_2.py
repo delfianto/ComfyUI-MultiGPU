@@ -26,6 +26,7 @@ from .distributed_memory import (
     register_quantized_allocation_guard,
     resident_storage_bytes,
 )
+from .lora_policy import attach_functions, runtime_patch
 from .memory_utils import model_parameter_bytes, supports_donor
 from .model_management_mgpu import multigpu_memory_log
 
@@ -272,8 +273,11 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
     if not hasattr(self.model, "current_weight_patches_uuid"):
         self.model.current_weight_patches_uuid = None
 
+    mode = "merged" if force_patch_weights else metadata.get("lora_mode", "merged")
     unpatch_weights = self.model.current_weight_patches_uuid is not None and (
-        self.model.current_weight_patches_uuid != self.patches_uuid or force_patch_weights
+        self.model.current_weight_patches_uuid != self.patches_uuid
+        or force_patch_weights
+        or getattr(self.model, "_distorch_applied_mode", "merged") != mode
     )
 
     if unpatch_weights:
@@ -341,28 +345,27 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
             mem_counter += module_size
             continue
 
-        weight_key = f"{module_name}.weight"
-        bias_key = f"{module_name}.bias"
         block_target_device = device_assignments["block_assignments"].get(module_name, device_to)
-        has_patches = weight_key in self.patches or bias_key in self.patches
-        # Only LoRA arithmetic requires staging on compute. Keep packed
-        # donor tensors and their scales together on their destination.
-        module_object.to(device_to if has_patches else block_target_device)
+        patches = []
+        for name in ("weight", "bias"):
+            key = f"{module_name}.{name}" if module_name else name
+            if key in self.patches or key in self.weight_wrapper_patches:
+                runtime = runtime_patch(self, module_object, name, key, mode, force_patch_weights)
+                patches.append((name, key, runtime))
 
-        if weight_key in self.patches:
-            self.patch_weight_to_device(weight_key, device_to=device_to)
-        if weight_key in self.weight_wrapper_patches:
-            module_object.weight_function.extend(self.weight_wrapper_patches[weight_key])
-
-        if bias_key in self.patches:
-            self.patch_weight_to_device(bias_key, device_to=device_to)
-        if bias_key in self.weight_wrapper_patches:
-            module_object.bias_function.extend(self.weight_wrapper_patches[bias_key])
+        # Packed runtime weights never need a dequantize/merge/repack round trip.
+        merge = any(key in self.patches and fn is None for _, key, fn in patches)
+        module_object.to(device_to if merge else block_target_device)
+        for name, key, runtime in patches:
+            if runtime is None and key in self.patches:
+                self.patch_weight_to_device(key, device_to=device_to)
+            attach_functions(self, module_object, name, key, runtime)
 
         if (
             not high_precision_loras
             and block_target_device == "cpu"
-            and has_patches
+            and merge
+            and all(fn is None for _, _, fn in patches)
             and model_original_dtype in [torch.float8_e4m3fn, torch.float8_e5m2]
         ):
             for param_name, param in module_object.named_parameters():
@@ -376,7 +379,7 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
                     )
 
         if torch.device(block_target_device) != torch.device(device_to):
-            if has_patches:
+            if merge:
                 module_object.to(block_target_device)
             module_object.comfy_cast_weights = True
 
@@ -384,7 +387,13 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
         module_object.comfy_patched_weights = True
         mem_counter += module_size
 
+    self.model._distorch_applied_mode = mode
     self.model.current_weight_patches_uuid = self.patches_uuid
+    logger.info(
+        "[MultiGPU DisTorch V2] LoRA policy %s, runtime patch count %d",
+        mode,
+        getattr(self.model, "lowvram_patch_counter", 0),
+    )
 
     self.model.device = device_to
     # Core's counter covers load_device only. Donor storage is tracked separately.

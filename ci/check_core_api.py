@@ -218,7 +218,8 @@ def main():
     mm.load_models_gpu([ordinary], force_full_load=True)
     assert not hasattr(ordinary, "_distorch_cached_assignments")
     mm.unload_all_models()
-    check_lora_switches(mp, mm, register)
+    for mode in ("merged", "runtime", "auto"):
+        check_lora_switches(mp, mm, register, mode)
     if donor:
         import comfy.ops
 
@@ -288,18 +289,23 @@ def main():
     print(f"Stable API import passed: {len(required)} loader schemas and patched core signatures")
 
 
-def check_lora_switches(mp, mm, register):
+def check_lora_switches(mp, mm, register, mode):
     """Exercise core clone, adapter application and restoration on CPU in CI."""
+    import comfy.ops
     import torch
     from comfy.weight_adapter.lora import LoRAAdapter
 
     cpu = torch.device("cpu")
     with torch.inference_mode():
-        layer = torch.nn.Linear(2, 2, bias=False)
+        layer = comfy.ops.manual_cast.Linear(2, 2, bias=False)
         net = torch.nn.Sequential(layer)
-        layer.weight.copy_(torch.eye(2))
+        layer.weight = torch.nn.Parameter(torch.eye(2))
         base = mp.ModelPatcher(net, cpu, cpu)
-        setattr(base, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
+        setattr(
+            base,
+            "_distorch_v2_meta",
+            {"full_allocation": "cpu,1#cpu", "eject_models": False, "lora_mode": mode},
+        )
         register(base)
         a = base.clone()
         up = torch.tensor([[1.0], [0.0]])
@@ -320,10 +326,21 @@ def check_lora_switches(mp, mm, register):
                 (base, [1.0, 2.0]),
             ):
                 mm.load_models_gpu([model], force_full_load=True)
+                model.partially_load(cpu)
+                assert len(layer.weight_function) == int(mode == "runtime" and model is not base)
                 torch.testing.assert_close(net(torch.tensor([1.0, 2.0])), torch.tensor(expected))
+                if model is both:
+                    model.partially_load(cpu, force_patch_weights=True)
+                    assert not layer.weight_function
+                    torch.testing.assert_close(
+                        net(torch.tensor([1.0, 2.0])), torch.tensor(expected)
+                    )
+                    model.partially_load(cpu)
+                    assert len(layer.weight_function) == int(mode == "runtime")
         finally:
             mm.unload_all_models()
-        print("DisTorch stacked LoRA and base restoration passed")
+        assert not layer.weight_function
+        print(f"DisTorch {mode} stacked LoRA and base restoration passed")
 
 
 def register_weight(path, category, folder_paths):

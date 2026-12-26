@@ -13,6 +13,7 @@ from comfy.sd import CLIP, VAE
 
 from .device_utils import get_device_list, soft_empty_cache_multigpu
 from .distorch_2 import register_patched_safetensor_modelpatcher
+from .lora_policy import lora_mode_input
 from .model_management_mgpu import multigpu_memory_log
 
 logger: Any = logging.getLogger("MultiGPU")
@@ -200,6 +201,7 @@ def patched_load_state_dict_guess_config(
                     inner_model = model_patcher.model
                     model_patcher._distorch_v2_meta = {
                         "full_allocation": unet_alloc,
+                        "lora_mode": distorch_config.get("lora_mode", "merged"),
                         "eject_models": distorch_config.get("eject_models", True),
                     }
                     register_patched_safetensor_modelpatcher(model_patcher)
@@ -273,6 +275,7 @@ def patched_load_state_dict_guess_config(
                             inner_clip = clip.patcher.model
                             clip.patcher._distorch_v2_meta = {
                                 "full_allocation": clip_alloc,
+                                "lora_mode": distorch_config.get("lora_mode", "merged"),
                                 "eject_models": False,
                             }
                             register_patched_safetensor_modelpatcher(clip.patcher)
@@ -364,6 +367,7 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
                 "clip_expert_mode_allocations": ("STRING", {"multiline": False, "default": ""}),
                 "high_precision_loras": ("BOOLEAN", {"default": True}),
                 "eject_models": ("BOOLEAN", {"default": True}),
+                "lora_mode": lora_mode_input(),
             },
         }
 
@@ -386,6 +390,7 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
         clip_expert_mode_allocations="",
         high_precision_loras=True,
         eject_models=True,
+        lora_mode="merged",
     ):
 
         import folder_paths
@@ -423,12 +428,13 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
             "unet_allocation": unet_alloc,
             "clip_allocation": clip_alloc,
             "high_precision_loras": high_precision_loras,
+            "lora_mode": lora_mode,
             "eject_models": eject_models,
             "unet_settings": hashlib.sha256(
-                f"{unet_alloc}{high_precision_loras}".encode()
+                f"{unet_alloc}{high_precision_loras}{lora_mode}".encode()
             ).hexdigest(),
             "clip_settings": hashlib.sha256(
-                f"{clip_alloc}{high_precision_loras}".encode()
+                f"{clip_alloc}{high_precision_loras}{lora_mode}".encode()
             ).hexdigest(),
         }
 
