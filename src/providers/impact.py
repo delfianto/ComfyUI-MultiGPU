@@ -143,7 +143,7 @@ class UltralyticsDetectorProviderMultiGPU:
 
     RETURN_TYPES = ("BBOX_DETECTOR", "SEGM_DETECTOR")
     FUNCTION = "doit"
-    CATEGORY = "multigpu/impact"
+    CATEGORY = "multigpu/ecosystem/impact"
     TITLE = "UltralyticsDetectorProvider (MultiGPU)"
 
     def doit(self, *args, device=None, **kwargs):
@@ -178,7 +178,7 @@ class SAMLoaderMultiGPU:
 
     RETURN_TYPES = ("SAM_MODEL",)
     FUNCTION = "load_model"
-    CATEGORY = "multigpu/impact"
+    CATEGORY = "multigpu/ecosystem/impact"
     TITLE = "SAMLoader (MultiGPU)"
 
     def load_model(self, model_name, device_mode="AUTO", device=None, *args, **kwargs):
@@ -242,7 +242,7 @@ class ONNXDetectorProviderMultiGPU:
 
     RETURN_TYPES = ("BBOX_DETECTOR",)
     FUNCTION = "load_onnx"
-    CATEGORY = "multigpu/impact"
+    CATEGORY = "multigpu/ecosystem/impact"
     TITLE = "ONNXDetectorProvider (MultiGPU)"
 
     def load_onnx(self, *args, device=None, **kwargs):

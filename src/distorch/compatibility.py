@@ -1,5 +1,21 @@
 """Resolve fixed placement without changing core loader classes."""
 
+OFFLOAD_MODES = ("auto", "virtual_vram", "expert")
+
+
+def offload_mode_input(*, default: str = "auto"):
+    return (
+        list(OFFLOAD_MODES),
+        {
+            "default": default,
+            "tooltip": (
+                "auto uses native ComfyUI placement (DynamicVRAM when supported); "
+                "virtual_vram offloads a GB budget onto donor_device; "
+                "expert applies an explicit DisTorch2 byte or percentage split."
+            ),
+        },
+    )
+
 
 def fixed_allocation(device, budget, donor, expert):
     """An empty allocation leaves the loader and core patcher untouched."""
@@ -11,6 +27,28 @@ def fixed_allocation(device, budget, donor, expert):
     if budget > 0:
         return f"{expert}#{device};{budget};{donor}"
     return f"{expert}#{device}" if expert else ""
+
+
+def resolve_offload_allocation(
+    device,
+    *,
+    offload_mode=None,
+    virtual_vram_gb=0.0,
+    donor_device="cpu",
+    expert_mode_allocations="",
+):
+    """Resolve DisTorch2 allocation for unified MultiGPU loaders and direct API callers."""
+    if offload_mode is not None:
+        if offload_mode not in OFFLOAD_MODES:
+            raise ValueError(
+                f"Unknown offload_mode {offload_mode!r}; expected one of {OFFLOAD_MODES}"
+            )
+        if offload_mode == "auto":
+            return ""
+        if offload_mode == "virtual_vram":
+            return fixed_allocation(device, virtual_vram_gb, donor_device, "")
+        return fixed_allocation(device, 0.0, donor_device, expert_mode_allocations)
+    return fixed_allocation(device, virtual_vram_gb, donor_device, expert_mode_allocations)
 
 
 def is_pristine_patcher(owner, patcher):

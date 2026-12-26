@@ -650,7 +650,7 @@ class WanVideoAdapterTests(unittest.TestCase):
                 before_opt = list(upstream.get("optional", ()))
                 schema = adapter.INPUT_TYPES()
                 self.assertIn("required", schema)
-                self.assertEqual(adapter.CATEGORY, "multigpu/WanVideoWrapper")
+                self.assertEqual(adapter.CATEGORY, "multigpu/ecosystem/wanvideo")
                 self.assertEqual(list(upstream["required"]), before_req)
                 self.assertEqual(list(upstream.get("optional", ())), before_opt)
                 self.assertTrue(callable(getattr(adapter, adapter.FUNCTION)))

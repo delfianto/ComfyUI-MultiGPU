@@ -124,7 +124,7 @@ def _unwrap(value):
 
 
 class _WanNode:
-    CATEGORY = "multigpu/WanVideoWrapper"
+    CATEGORY = "multigpu/ecosystem/wanvideo"
 
     @classmethod
     def provider(cls):

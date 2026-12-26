@@ -1,10 +1,19 @@
 """DisTorch2 fixed layer splitting, donor memory accounting and LoRA policies."""
 
 from .compatibility import (
+    OFFLOAD_MODES as OFFLOAD_MODES,
+)
+from .compatibility import (
     fixed_allocation as fixed_allocation,
 )
 from .compatibility import (
     is_pristine_patcher as is_pristine_patcher,
+)
+from .compatibility import (
+    offload_mode_input as offload_mode_input,
+)
+from .compatibility import (
+    resolve_offload_allocation as resolve_offload_allocation,
 )
 from .compatibility import (
     static_output as static_output,

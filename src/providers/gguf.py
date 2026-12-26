@@ -230,10 +230,22 @@ def load_gguf_nodes():
         "QuadrupleCLIPLoaderGGUFDisTorch2MultiGPU": (
             override_class_with_distorch_safetensor_v2_clip_no_device(QuadrupleCLIPLoaderGGUF)
         ),
-        "UnetLoaderGGUFMultiGPU": override_class(UnetLoaderGGUF),
-        "UnetLoaderGGUFAdvancedMultiGPU": override_class(UnetLoaderGGUFAdvanced),
-        "CLIPLoaderGGUFMultiGPU": override_class_clip(CLIPLoaderGGUF),
-        "DualCLIPLoaderGGUFMultiGPU": override_class_clip(DualCLIPLoaderGGUF),
-        "TripleCLIPLoaderGGUFMultiGPU": override_class_clip_no_device(TripleCLIPLoaderGGUF),
-        "QuadrupleCLIPLoaderGGUFMultiGPU": override_class_clip_no_device(QuadrupleCLIPLoaderGGUF),
+        "UnetLoaderGGUFMultiGPU": override_class(
+            UnetLoaderGGUF, category="multigpu/ecosystem/gguf"
+        ),
+        "UnetLoaderGGUFAdvancedMultiGPU": override_class(
+            UnetLoaderGGUFAdvanced, category="multigpu/ecosystem/gguf"
+        ),
+        "CLIPLoaderGGUFMultiGPU": override_class_clip(
+            CLIPLoaderGGUF, category="multigpu/ecosystem/gguf"
+        ),
+        "DualCLIPLoaderGGUFMultiGPU": override_class_clip(
+            DualCLIPLoaderGGUF, category="multigpu/ecosystem/gguf"
+        ),
+        "TripleCLIPLoaderGGUFMultiGPU": override_class_clip_no_device(
+            TripleCLIPLoaderGGUF, category="multigpu/ecosystem/gguf"
+        ),
+        "QuadrupleCLIPLoaderGGUFMultiGPU": override_class_clip_no_device(
+            QuadrupleCLIPLoaderGGUF, category="multigpu/ecosystem/gguf"
+        ),
     }

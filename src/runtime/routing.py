@@ -225,8 +225,20 @@ def route_output(value, target=None, offload=None, *, direct_model=False):
             patcher.load_device = device
             if hasattr(patcher, "register_load_device"):
                 patcher.register_load_device(device)
-        else:
+        elif getattr(patcher, "cached_patcher_init", None) is not None and callable(
+            getattr(patcher, "deepclone_multigpu", None)
+        ):
             patcher = patcher.deepclone_multigpu(new_load_device=device)
+            if hasattr(patcher, "register_load_device"):
+                patcher.register_load_device(device)
+        else:
+            if (
+                callable(getattr(patcher, "detach", None))
+                and callable(getattr(patcher, "loaded_size", None))
+                and patcher.loaded_size()
+            ):
+                patcher.detach(unpatch_all=True)
+            patcher.load_device = device
             if hasattr(patcher, "register_load_device"):
                 patcher.register_load_device(device)
     if offload is not None:

@@ -140,10 +140,19 @@ def _with_checkpoint_component_routing(node_cls: Any, *, primary_key: str) -> An
     def _extended_inputs(_cls):
         schema = orig_inputs().copy()
         choices = [_SAME_DEVICE, *get_device_list()]
-        optional = schema.get("optional", {}).copy()
-        optional["clip_device"] = (choices, {"default": _SAME_DEVICE})
-        optional["vae_device"] = (choices, {"default": _SAME_DEVICE})
-        schema["optional"] = optional
+        raw_optional = schema.get("optional", {})
+        new_optional: dict[str, Any] = {}
+        inserted = False
+        for key, val in raw_optional.items():
+            new_optional[key] = val
+            if key == primary_key:
+                new_optional["clip_device"] = (choices, {"default": _SAME_DEVICE})
+                new_optional["vae_device"] = (choices, {"default": _SAME_DEVICE})
+                inserted = True
+        if not inserted:
+            new_optional["clip_device"] = (choices, {"default": _SAME_DEVICE})
+            new_optional["vae_device"] = (choices, {"default": _SAME_DEVICE})
+        schema["optional"] = new_optional
         return schema
 
     @wraps(orig_override)
@@ -169,19 +178,20 @@ def _with_checkpoint_component_routing(node_cls: Any, *, primary_key: str) -> An
 
 
 def load_kjnodes_nodes():
+    category = "multigpu/ecosystem/kjnodes"
     return {
-        "DiffusionModelLoaderKJMultiGPU": override_class(DiffusionModelLoaderKJ),
+        "DiffusionModelLoaderKJMultiGPU": override_class(DiffusionModelLoaderKJ, category=category),
         "DiffusionModelLoaderKJDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(
             DiffusionModelLoaderKJ
         ),
-        "GGUFLoaderKJMultiGPU": override_class(GGUFLoaderKJ),
+        "GGUFLoaderKJMultiGPU": override_class(GGUFLoaderKJ, category=category),
         "GGUFLoaderKJDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(GGUFLoaderKJ),
-        "VAELoaderKJMultiGPU": override_class(VAELoaderKJ),
+        "VAELoaderKJMultiGPU": override_class(VAELoaderKJ, supports_lora=False, category=category),
         "VAELoaderKJDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(
             VAELoaderKJDisTorchBase
         ),
         "CheckpointLoaderKJMultiGPU": _with_checkpoint_component_routing(
-            override_class(CheckpointLoaderKJ), primary_key="device"
+            override_class(CheckpointLoaderKJ, category=category), primary_key="device"
         ),
         "CheckpointLoaderKJDisTorch2MultiGPU": _with_checkpoint_component_routing(
             override_class_with_distorch_safetensor_v2(CheckpointLoaderKJ),

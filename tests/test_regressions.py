@@ -62,6 +62,7 @@ class EntryPointTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         implementation: Any = ModuleType("mgpu_entry_regression.src")
         implementation.NODE_CLASS_MAPPINGS = {"ExampleNode": object()}
+        implementation.NODE_DISPLAY_NAME_MAPPINGS = {"ExampleNode": "Example Node (MultiGPU)"}
         implementation.get_current_device = lambda: "cuda:1"
         with patch.dict(
             sys.modules,
@@ -69,6 +70,7 @@ class EntryPointTests(unittest.TestCase):
         ):
             spec.loader.exec_module(module)
         self.assertIs(module.NODE_CLASS_MAPPINGS, implementation.NODE_CLASS_MAPPINGS)
+        self.assertIs(module.NODE_DISPLAY_NAME_MAPPINGS, implementation.NODE_DISPLAY_NAME_MAPPINGS)
         self.assertEqual(module.get_current_device(), "cuda:1")
         self.assertEqual(module.WEB_DIRECTORY, "./docs/web")
         self.assertTrue((ROOT / module.WEB_DIRECTORY / "docs/CLIPLoaderMultiGPU.md").is_file())

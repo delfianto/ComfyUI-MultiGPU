@@ -4,7 +4,12 @@ import comfy.sd
 import folder_paths
 import torch
 
-from ..distorch.compatibility import fixed_allocation, static_output
+from ..distorch.compatibility import (
+    fixed_allocation,
+    offload_mode_input,
+    resolve_offload_allocation,
+    static_output,
+)
 from ..distorch.lora_policy import lora_mode_input, resolve_mode
 from ..distorch.safetensors import register_patched_safetensor_modelpatcher
 from ..runtime.devices import get_device_list
@@ -91,22 +96,83 @@ class CheckpointLoaderAdvancedMultiGPU:
                 "unet_device": (devices, {"default": default_device}),
                 "clip_device": (devices, {"default": default_device}),
                 "vae_device": (devices, {"default": default_device}),
-            }
+            },
+            "optional": {
+                "unet_offload_mode": offload_mode_input(),
+                "unet_virtual_vram_gb": (
+                    "FLOAT",
+                    {"default": 0.0, "min": 0.0, "max": 128.0, "step": 0.1},
+                ),
+                "unet_donor_device": (devices, {"default": "cpu"}),
+                "unet_expert_mode_allocations": ("STRING", {"multiline": False, "default": ""}),
+                "clip_offload_mode": offload_mode_input(),
+                "clip_virtual_vram_gb": (
+                    "FLOAT",
+                    {"default": 0.0, "min": 0.0, "max": 128.0, "step": 0.1},
+                ),
+                "clip_donor_device": (devices, {"default": "cpu"}),
+                "clip_expert_mode_allocations": ("STRING", {"multiline": False, "default": ""}),
+                "high_precision_loras": ("BOOLEAN", {"default": True}),
+                "eject_models": ("BOOLEAN", {"default": False}),
+                "lora_mode": lora_mode_input(),
+            },
         }
 
     RETURN_TYPES = ("MODEL", "CLIP", "VAE")
     FUNCTION = "load_checkpoint"
-    CATEGORY = "multigpu"
-    TITLE = "Checkpoint Loader Advanced (MultiGPU)"
+    CATEGORY = "multigpu/core"
+    TITLE = "Load Checkpoint Advanced (MultiGPU)"
 
-    def load_checkpoint(self, ckpt_name, unet_device, clip_device, vae_device):
+    def load_checkpoint(
+        self,
+        ckpt_name,
+        unet_device,
+        clip_device,
+        vae_device,
+        unet_offload_mode=None,
+        unet_virtual_vram_gb=0.0,
+        unet_donor_device="cpu",
+        unet_expert_mode_allocations="",
+        clip_offload_mode=None,
+        clip_virtual_vram_gb=0.0,
+        clip_donor_device="cpu",
+        clip_expert_mode_allocations="",
+        high_precision_loras=True,
+        eject_models=False,
+        lora_mode="auto",
+    ):
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         device_config = {
             "unet_device": unet_device,
             "clip_device": clip_device,
             "vae_device": vae_device,
         }
-        return load_checkpoint_with_placement(ckpt_path, device_config)
+        unet_alloc = resolve_offload_allocation(
+            unet_device,
+            offload_mode=unet_offload_mode,
+            virtual_vram_gb=unet_virtual_vram_gb,
+            donor_device=unet_donor_device,
+            expert_mode_allocations=unet_expert_mode_allocations,
+        )
+        clip_alloc = resolve_offload_allocation(
+            clip_device,
+            offload_mode=clip_offload_mode,
+            virtual_vram_gb=clip_virtual_vram_gb,
+            donor_device=clip_donor_device,
+            expert_mode_allocations=clip_expert_mode_allocations,
+        )
+        distorch_config = (
+            {
+                "unet_allocation": unet_alloc,
+                "clip_allocation": clip_alloc,
+                "high_precision_loras": high_precision_loras,
+                "lora_mode": lora_mode,
+                "eject_models": eject_models,
+            }
+            if (unet_alloc or clip_alloc or lora_mode != "auto")
+            else None
+        )
+        return load_checkpoint_with_placement(ckpt_path, device_config, distorch_config)
 
 
 class CheckpointLoaderAdvancedDisTorch2MultiGPU:
@@ -143,7 +209,8 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
 
     RETURN_TYPES = ("MODEL", "CLIP", "VAE")
     FUNCTION = "load_checkpoint"
-    CATEGORY = "multigpu/distorch_2"
+    CATEGORY = "multigpu/legacy"
+    DEPRECATED = True
     TITLE = "Checkpoint Loader Advanced (DisTorch2)"
 
     def load_checkpoint(

@@ -266,7 +266,7 @@ class PulidInsightFaceLoaderMultiGPU:
 
     RETURN_TYPES = ("FACEANALYSIS",)
     FUNCTION = "load_insightface"
-    CATEGORY = "multigpu"
+    CATEGORY = "multigpu/ecosystem/pulid"
     TITLE = "Load InsightFace (PuLID MultiGPU)"
 
     def load_insightface(self, provider="CUDA", device=None, *args, **kwargs):
@@ -301,39 +301,65 @@ class PulidEvaClipLoader:
 
 
 def load_ltx_nodes():
-    return {"LTXVLoaderMultiGPU": override_class(LTXVLoader)}
+    return {
+        "LTXVLoaderMultiGPU": override_class(
+            LTXVLoader, sharding=False, category="multigpu/ecosystem/ltxvideo"
+        )
+    }
 
 
 def load_florence_nodes():
     return {
         "Florence2ModelLoaderMultiGPU": override_class_offload(
-            Florence2ModelLoader, text_encoder=True
+            Florence2ModelLoader,
+            text_encoder=True,
+            category="multigpu/ecosystem/florence2",
         ),
         "DownloadAndLoadFlorence2ModelMultiGPU": override_class_offload(
-            DownloadAndLoadFlorence2Model, text_encoder=True
+            DownloadAndLoadFlorence2Model,
+            text_encoder=True,
+            category="multigpu/ecosystem/florence2",
         ),
     }
 
 
 def load_nf4_nodes():
-    return {"CheckpointLoaderNF4MultiGPU": override_class(CheckpointLoaderNF4)}
+    return {
+        "CheckpointLoaderNF4MultiGPU": override_class(
+            CheckpointLoaderNF4, sharding=False, category="multigpu/ecosystem/nf4"
+        )
+    }
 
 
 def load_flux_controlnet_nodes():
-    return {"LoadFluxControlNetMultiGPU": override_class(LoadFluxControlNet)}
+    return {
+        "LoadFluxControlNetMultiGPU": override_class(
+            LoadFluxControlNet, sharding=False, category="multigpu/ecosystem/xlabs"
+        )
+    }
 
 
 def load_mmaudio_nodes():
+    category = "multigpu/ecosystem/mmaudio"
     return {
-        "MMAudioModelLoaderMultiGPU": override_class(MMAudioModelLoader),
-        "MMAudioFeatureUtilsLoaderMultiGPU": override_class(MMAudioFeatureUtilsLoader),
-        "MMAudioSamplerMultiGPU": override_class(MMAudioSampler),
+        "MMAudioModelLoaderMultiGPU": override_class(
+            MMAudioModelLoader, sharding=False, category=category
+        ),
+        "MMAudioFeatureUtilsLoaderMultiGPU": override_class(
+            MMAudioFeatureUtilsLoader, sharding=False, category=category
+        ),
+        "MMAudioSamplerMultiGPU": override_class(MMAudioSampler, sharding=False, category=category),
     }
 
 
 def load_pulid_nodes():
+    category = "multigpu/ecosystem/pulid"
     return {
-        "PulidModelLoaderMultiGPU": override_class(PulidModelLoader),
+        "PulidModelLoaderMultiGPU": override_class(
+            PulidModelLoader, sharding=False, category=category
+        ),
         "PulidInsightFaceLoaderMultiGPU": PulidInsightFaceLoaderMultiGPU,
-        "PulidEvaClipLoaderMultiGPU": override_class(PulidEvaClipLoader),
+        "PulidEvaClipLoaderMultiGPU": override_class(
+            PulidEvaClipLoader, sharding=False, category=category
+        ),
     }

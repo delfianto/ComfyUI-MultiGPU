@@ -484,3 +484,110 @@ class LoaderExecutionTests(unittest.TestCase):
             ),
         ):
             asyncio.run(exercise())
+
+    def test_unified_standard_loader_offload_modes_and_lora_capability_flag(self):
+        calls: list[bool] = []
+
+        class ProviderWithDynamicSwitch:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {"required": {"unet_name": (["m.safetensors"],)}}
+
+            FUNCTION = "load"
+
+            def load(self, unet_name, *, disable_dynamic=False):
+                _ = unet_name
+                calls.append(disable_dynamic)
+                return (SimpleNamespace(model=SimpleNamespace()),)
+
+        routing_mod: Any = ModuleType("mgpu_regression.runtime.routing")
+        routing_mod.route_output = lambda value, *_a, **_kw: value
+        with patch.dict(sys.modules, {"mgpu_regression.runtime.routing": routing_mod}):
+            unet_cls = self.wrappers.override_class(
+                ProviderWithDynamicSwitch, supports_lora=True, category="multigpu/core"
+            )
+            vae_cls = self.wrappers.override_class(
+                ProviderWithDynamicSwitch, supports_lora=False, category="multigpu/core"
+            )
+            self.assertEqual(unet_cls.CATEGORY, "multigpu/core")
+            self.assertFalse(getattr(unet_cls, "DEPRECATED", False))
+            self.assertIn("offload_mode", unet_cls.INPUT_TYPES()["optional"])
+            self.assertIn("lora_mode", unet_cls.INPUT_TYPES()["optional"])
+            self.assertNotIn("lora_mode", vae_cls.INPUT_TYPES()["optional"])
+
+            node = unet_cls()
+            # 1. Explicit offload_mode='auto' ignores stale hidden virtual_vram_gb values.
+            (auto_out,) = node.override(
+                "m.safetensors",
+                device="cuda:0",
+                offload_mode="auto",
+                virtual_vram_gb=4.0,
+            )
+            self.assertFalse(hasattr(auto_out, "_distorch_v2_meta"))
+            self.registration.assert_not_called()
+
+            # 2. offload_mode='virtual_vram' activates DisTorch2 and passes disable_dynamic=True.
+            (vvram_out,) = node.override(
+                "m.safetensors",
+                device="cuda:0",
+                offload_mode="virtual_vram",
+                virtual_vram_gb=3.5,
+                donor_device="cuda:1",
+                lora_mode="runtime",
+            )
+            self.assertIn("cuda:0;3.5;cuda:1", vvram_out._distorch_v2_meta["full_allocation"])
+            self.assertEqual(vvram_out._distorch_v2_meta["lora_mode"], "runtime")
+            self.registration.assert_called_once_with(vvram_out)
+
+            # 3. offload_mode='expert' uses expert_mode_allocations even when virtual_vram_gb > 0.
+            self.registration.reset_mock()
+            (expert_out,) = node.override(
+                "m.safetensors",
+                device="cuda:0",
+                offload_mode="expert",
+                virtual_vram_gb=3.5,
+                expert_mode_allocations="cuda:0,6gb;cpu,*",
+            )
+            self.assertEqual(
+                expert_out._distorch_v2_meta["full_allocation"], "cuda:0,6gb;cpu,*#cuda:0"
+            )
+            self.registration.assert_called_once_with(expert_out)
+
+            # 4. Direct Python caller omitting offload_mode honors virtual_vram_gb > 0.
+            self.registration.reset_mock()
+            (direct_out,) = node.override(
+                "m.safetensors",
+                device="cuda:0",
+                virtual_vram_gb=2.0,
+                donor_device="cpu",
+            )
+            self.assertIn("cuda:0;2.0;cpu", direct_out._distorch_v2_meta["full_allocation"])
+            self.registration.assert_called_once_with(direct_out)
+            self.assertEqual(calls, [False, True, True, True])
+
+            # 5. Encoder unified loader marks patcher.is_clip = True when sharding is active.
+            clip_cls = self.wrappers.override_class_clip_no_device(
+                ProviderWithDynamicSwitch, supports_lora=True
+            )
+            clip_patcher = SimpleNamespace(model=SimpleNamespace())
+            clip_cls_inst = self.wrappers.override_class_clip_no_device(
+                type(
+                    "ClipProv",
+                    (),
+                    {
+                        "FUNCTION": "load",
+                        "load": lambda _s: (SimpleNamespace(patcher=clip_patcher),),
+                    },
+                )
+            )()
+            clip_cls_inst.override(
+                device="cuda:1", offload_mode="virtual_vram", virtual_vram_gb=1.0
+            )
+            self.assertTrue(getattr(clip_patcher, "is_clip", False))
+            self.assertIn("offload_mode", clip_cls.INPUT_TYPES()["optional"])
+
+            # 6. Invalid offload_mode fails cleanly before mutating state.
+            with self.assertRaisesRegex(ValueError, "Unknown offload_mode"):
+                node.override("m.safetensors", device="cuda:0", offload_mode="bogus")
+        self.assert_restored()

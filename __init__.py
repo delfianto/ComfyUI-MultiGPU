@@ -3,10 +3,11 @@
 from . import src as _implementation
 
 NODE_CLASS_MAPPINGS = _implementation.NODE_CLASS_MAPPINGS
-# ComfyUI node help is served at /extensions/<package>/docs/<node>.md.
+NODE_DISPLAY_NAME_MAPPINGS = getattr(_implementation, "NODE_DISPLAY_NAME_MAPPINGS", {})
+# ComfyUI node help and frontend scripts are served from /extensions/<package>/.
 WEB_DIRECTORY = "./docs/web"
 
-__all__ = ["NODE_CLASS_MAPPINGS", "WEB_DIRECTORY"]
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
 
 def __getattr__(name):

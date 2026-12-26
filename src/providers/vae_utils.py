@@ -59,7 +59,11 @@ class VAEUtilsCustomVAELoader:
 def load_vae_utils_nodes():
     return {
         "VAEUtils_CustomVAELoaderMultiGPU": _with_offload_sync(
-            override_class(VAEUtilsCustomVAELoader)
+            override_class(
+                VAEUtilsCustomVAELoader,
+                supports_lora=False,
+                category="multigpu/ecosystem/vae_utils",
+            )
         ),
         "VAEUtils_CustomVAELoaderDisTorch2MultiGPU": _with_offload_sync(
             override_class_with_distorch_safetensor_v2(VAEUtilsCustomVAELoader)

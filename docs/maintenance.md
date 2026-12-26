@@ -82,10 +82,11 @@ ComfyUI-MultiGPU/
 │   │   ├── memory_math.py          # Unique parameter storage & packed scale byte accounting
 │   │   └── compatibility.py        # fixed_allocation builder & pristine static_patcher conversion
 │   ├── loaders/
-│   │   ├── factories.py            # V3 _normalize_provider & consolidated MultiGPU/DisTorch2 factories
+│   │   ├── factories.py            # V3 _normalize_provider, unified MultiGPU & legacy DisTorch factories
 │   │   ├── execution.py            # Sync/async _ScopedAwaitable task-isolated execution adapter
 │   │   ├── checkpoints.py          # Native comfy.sd advanced multi-device checkpoint loaders
-│   │   └── core_nodes.py           # 52 core & comfy_extras loader mappings + DeviceSelector + UNetLoaderLP
+│   │   ├── core_nodes.py           # 53 core/specialty/utility mappings (incl. DistributeModelDisTorch2)
+│   │   └── catalog.py              # NODE_DISPLAY_NAME_MAPPINGS & SEARCH_ALIASES for all 121 nodes
 │   └── providers/
 │       ├── __init__.py             # Optional pack table & startup summary logger
 │       ├── registry.py             # Normalized custom_nodes directory matcher
@@ -105,7 +106,9 @@ ComfyUI-MultiGPU/
 │   ├── maintenance.md              # This maintenance & validation record
 │   ├── quirks.md                   # OCuLink eGPU, AM5 IOMMU, udev & non-P2P hardware quirks
 │   ├── example_workflows/          # Clean ComfyUI 0.50 UI & API reference workflows
-│   └── web/docs/                   # In-app ComfyUI Help markdown (<NodeClassName>.md)
+│   └── web/
+│       ├── js/multigpu_ui.js       # Non-destructive progressive widget disclosure extension
+│       └── docs/                   # In-app ComfyUI Help markdown (<NodeClassName>.md)
 ├── ci/                             # Core API audit & workflow smoke runner
 ├── tests/                          # Offline CPU/mock regression suite (9 test modules)
 └── typings/                        # Minimal ComfyUI host stubs for basedpyright
@@ -115,9 +118,9 @@ ComfyUI-MultiGPU/
 
 ## ComfyUI 0.50 coverage and verified models
 
-### Core, `comfy_extras`, and ecosystem registration (89 live nodes / 120 total)
+### Core, `comfy_extras`, and ecosystem registration (90 live nodes: 46 active + 44 legacy / 121 total: 77 active + 44 legacy)
 
-In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, and `ausboss-nodes` installed), **89 MultiGPU nodes** register cleanly in `/object_info` alongside 31 dormant optional-pack nodes (`WanVideoWrapper`, `Florence2`, `MMAudio`, `PuLID`, `LTXVideo`, `NF4`, `XLabs`).
+In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, and `ausboss-nodes` installed), **90 MultiGPU nodes** register cleanly in `/object_info` (**46 active visible nodes** across `multigpu/{core,specialty,utilities,ecosystem/*}` plus **44 deprecated legacy aliases** hidden under `multigpu/legacy`), alongside 31 dormant optional-pack nodes (`WanVideoWrapper`, `Florence2`, `MMAudio`, `PuLID`, `LTXVideo`, `NF4`, `XLabs`).
 
 ### Verification summary on RTX 4080 (`--cpu-donor --aimdo`)
 

@@ -1,5 +1,11 @@
 """Native ComfyUI loader wrapper factories, execution isolation and core nodes."""
 
+from .catalog import (
+    DISPLAY_NAMES as DISPLAY_NAMES,
+)
+from .catalog import (
+    build_display_name_mappings as build_display_name_mappings,
+)
 from .checkpoints import (
     CheckpointLoaderAdvancedDisTorch2MultiGPU as CheckpointLoaderAdvancedDisTorch2MultiGPU,
 )
@@ -11,6 +17,9 @@ from .checkpoints import (
 )
 from .core_nodes import (
     DeviceSelectorMultiGPU as DeviceSelectorMultiGPU,
+)
+from .core_nodes import (
+    DistributeModelDisTorch2 as DistributeModelDisTorch2,
 )
 from .core_nodes import (
     UNetLoaderLP as UNetLoaderLP,

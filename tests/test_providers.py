@@ -1002,7 +1002,26 @@ class ProviderIntegrationTests(unittest.TestCase):
             self.assertEqual(fvsr_runs[-1]["device"], "cpu")
             self.assertEqual(fvsr_runs[-1]["dtype"], torch.float32)
 
+            prev_scopes = len(self.allocation_scopes)
+            fvsr_std.upscale(
+                frames,
+                "flashvsr_v1.1_fp16.safetensors",
+                2.0,
+                True,
+                device="cuda:0",
+                offload_mode="virtual_vram",
+                virtual_vram_gb=2.0,
+                donor_device="cpu",
+            )
+            self.assertEqual(fvsr_runs[-1]["device"], "cuda:0")
+            self.assertEqual(len(self.allocation_scopes), prev_scopes + 1)
+            self.assertIn(
+                "cuda:0;2.0;cpu",
+                fake_fvsr_helpers._loaded["patcher"]._distorch_v2_meta["full_allocation"],
+            )
+
             fvsr_dt2 = aus_nodes["AUSBOSS_NODES_FlashVSRUpscaleDisTorch2MultiGPU"]()
+            self.assertTrue(aus_nodes["AUSBOSS_NODES_FlashVSRUpscaleDisTorch2MultiGPU"].DEPRECATED)
             prev_scopes = len(self.allocation_scopes)
             fvsr_dt2.upscale(
                 frames,
@@ -1041,8 +1060,9 @@ class ProviderIntegrationTests(unittest.TestCase):
         ex_dir = root / "docs/example_workflows"
         api_dir = root / "ci/example_workflows_api"
 
-        # Collect all 120 node IDs across core_nodes and every optional provider module.
+        # Collect all 121 node IDs + classes across core_nodes and every optional provider module.
         core_nodes = load_module("loaders.core_nodes")
+        catalog = load_module("loaders.catalog")
         dummy = type(
             "DummyLoader",
             (),
@@ -1080,7 +1100,7 @@ class ProviderIntegrationTests(unittest.TestCase):
             "UpscaleModelLoader",
             "FrameInterpolationModelLoader",
         )
-        expected_nodes = set(core_nodes.build_core_node_mappings({k: dummy for k in all_core_ids}))
+        all_mappings = dict(core_nodes.build_core_node_mappings({k: dummy for k in all_core_ids}))
         for mod_name, fn_names in (
             ("providers.gguf", ("load_gguf_nodes",)),
             ("providers.wanvideo", ("load_wanvideo_nodes",)),
@@ -1104,11 +1124,59 @@ class ProviderIntegrationTests(unittest.TestCase):
         ):
             mod = load_module(mod_name)
             for fn_name in fn_names:
-                expected_nodes |= set(getattr(mod, fn_name)())
+                all_mappings.update(getattr(mod, fn_name)())
 
+        expected_nodes = set(all_mappings)
         doc_stems = {p.stem for p in web_docs_dir.glob("*.md")}
-        self.assertEqual(len(expected_nodes), 120)
+        self.assertEqual(len(expected_nodes), 121)
         self.assertEqual(doc_stems, expected_nodes)
+        self.assertEqual(set(catalog.DISPLAY_NAMES), expected_nodes)
+
+        display_mappings = catalog.build_display_name_mappings(all_mappings)
+        self.assertEqual(set(display_mappings), expected_nodes)
+        for node_id, label in display_mappings.items():
+            self.assertNotEqual(label, node_id, f"Raw class ID leaked into display name: {node_id}")
+
+        deprecated_ids = {
+            nid for nid, cls in all_mappings.items() if getattr(cls, "DEPRECATED", False)
+        }
+        active_ids = expected_nodes - deprecated_ids
+        self.assertEqual(len(deprecated_ids), 44)
+        self.assertEqual(len(active_ids), 77)
+        for nid in deprecated_ids:
+            self.assertTrue(
+                nid.endswith(("DisTorch2MultiGPU", "DisTorchMultiGPU")) or nid == "UNetLoaderLP",
+                nid,
+            )
+            self.assertEqual(all_mappings[nid].CATEGORY, "multigpu/legacy", nid)
+
+        allowed_categories = {
+            "multigpu/core",
+            "multigpu/specialty",
+            "multigpu/utilities",
+            "multigpu/ecosystem/gguf",
+            "multigpu/ecosystem/wanvideo",
+            "multigpu/ecosystem/kandinsky",
+            "multigpu/ecosystem/llama_cpp",
+            "multigpu/ecosystem/impact",
+            "multigpu/ecosystem/vae_utils",
+            "multigpu/ecosystem/kjnodes",
+            "multigpu/ecosystem/ausboss",
+            "multigpu/ecosystem/ltxvideo",
+            "multigpu/ecosystem/florence2",
+            "multigpu/ecosystem/nf4",
+            "multigpu/ecosystem/xlabs",
+            "multigpu/ecosystem/mmaudio",
+            "multigpu/ecosystem/pulid",
+        }
+        for nid in active_ids:
+            node_cls = all_mappings[nid]
+            self.assertIn(node_cls.CATEGORY, allowed_categories, nid)
+            self.assertIn(nid, getattr(node_cls, "SEARCH_ALIASES", []), nid)
+
+        ui_ext = root / "docs/web/js/multigpu_ui.js"
+        self.assertTrue(ui_ext.is_file())
+        self.assertIn("ComfyUI.MultiGPU.ProgressiveUI", ui_ext.read_text(encoding="utf-8"))
 
         # Verify markdown naming convention in docs/ (all lowercase except README.md).
         for md_file in (root / "docs").glob("*.md"):

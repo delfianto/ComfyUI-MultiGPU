@@ -45,7 +45,10 @@ class KandinskyImageSR2Loader:
 def load_kandinsky_sr2_nodes():
     return {
         "KandinskyImageSR2LoaderMultiGPU": override_class(
-            KandinskyImageSR2Loader, direct_model=True
+            KandinskyImageSR2Loader,
+            direct_model=True,
+            supports_lora=False,
+            category="multigpu/ecosystem/kandinsky",
         ),
         "KandinskyImageSR2LoaderDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(
             KandinskyImageSR2Loader, direct_model=True

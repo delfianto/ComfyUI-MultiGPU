@@ -6,27 +6,27 @@ ComfyUI-MultiGPU adds explicit GPU/CPU placement and **DisTorch2** distributed l
 
 ---
 
-## 1. Choosing Between Standard `MultiGPU` and `DisTorch2`
+## 1. Unified `*MultiGPU` Loaders and `offload_mode`
 
-| Variant | Added controls | When to use |
+Every `ModelPatcher`-backed `*MultiGPU` loader now combines single-device placement and DisTorch2 layer sharding in a single node. You no longer need to delete a `*MultiGPU` loader and rewire links to a separate `*DisTorch2MultiGPU` node when a model outgrows a single GPU.
+
+| `offload_mode` | Visible widgets | Behavior |
 | --- | --- | --- |
-| `*MultiGPU` | `device` (`cpu`, `cuda:0`, `cuda:1`, ...) | The component fits comfortably on a single target device (for example pinning a VAE, CLIP Vision, YOLO/SAM detector, LaMa inpainter, or upscaler to `cuda:1` or `cpu`, or running a quantized UNet with native DynamicVRAM on `cuda:0`). |
-| `*DisTorch2MultiGPU` | `compute_device`, `virtual_vram_gb`, `donor_device`, `expert_mode_allocations`, `lora_mode`, `eject_models` | A large diffusion model or VLM text encoder exceeds free VRAM on `compute_device` and you want deterministic layer sharding across `donor_device` (`cpu` or `cuda:1`), or fine-grained LoRA patching control. |
+| `auto` *(default)* | `device` only *(sharding widgets hidden on canvas)* | Places the model on `device` (`cuda:0`, `cuda:1`, `cpu`) and preserves ComfyUI 0.50's native DynamicVRAM (`comfy-aimdo`) path with zero DisTorch2 overhead. |
+| `virtual_vram` | `device`, `virtual_vram_gb`, `donor_device`, `eject_models` *(+ `lora_mode` on `MODEL`/`CLIP` loaders)* | Offloads `virtual_vram_gb` GiB of cast-capable linear/conv layers from `device` onto `donor_device` (`cpu` or `cuda:1`). |
+| `expert` | `device`, `expert_mode_allocations`, `eject_models` *(+ `lora_mode` on `MODEL`/`CLIP` loaders)* | Splits layers across any number of GPUs and CPU RAM using an explicit byte, percentage, or capacity-fraction string. |
 
-### Automatic DynamicVRAM default inside DisTorch2
-
-New `*DisTorch2MultiGPU` nodes default to `virtual_vram_gb = 0.0`, `eject_models = False`, and `lora_mode = "auto"` so ComfyUI's native loader and DynamicVRAM (`comfy-aimdo`) manage placement automatically out of the box. To hand full control back to native DynamicVRAM on an already-configured DisTorch2 node without rewiring the graph:
-
-- Leave `virtual_vram_gb` at `0.0` with an empty `expert_mode_allocations` string, **or**
-- Set `donor_device` to `cpu` and `expert_mode_allocations` to `auto`.
+- **`CheckpointLoaderAdvancedMultiGPU`** provides independent `unet_device`, `clip_device`, and `vae_device` selectors plus independent `unet_offload_mode` and `clip_offload_mode` sections.
+- **`DistributeModelDisTorch2` (`multigpu/utilities`)** accepts `MODEL`, `CLIP`, and/or `VAE` outputs from any unwrapped third-party loader and applies target `device` routing and DisTorch2 sharding post-load.
+- **Backward compatibility (`multigpu/legacy`)**: All 44 historical `*DisTorch2MultiGPU`, `*DisTorchMultiGPU` (v1), and `UNetLoaderLP` classes remain registered with `DEPRECATED = True` so ComfyUI hides them from add-node menus while loading and executing existing workflows without modification.
 
 ---
 
 ## 2. DisTorch2 Allocation Controls
 
-### Virtual VRAM slider (standard mode)
+### Virtual VRAM slider (`offload_mode = "virtual_vram"`)
 
-Set `compute_device` (for example `cuda:0`), choose a `donor_device` (`cpu` or `cuda:1`), and set `virtual_vram_gb` (for example `4.0`). DisTorch2 moves approximately `4.0 GiB` of cast-capable linear/conv layers onto `donor_device` while keeping embeddings, norms, heads, and the remaining layers on `compute_device`. During the forward pass, donor weights cast/stream per layer without keeping the full model resident on `compute_device`.
+Select `device` (for example `cuda:0`), switch `offload_mode` to `virtual_vram`, choose a `donor_device` (`cpu` or `cuda:1`), and set `virtual_vram_gb` (for example `4.0`). DisTorch2 moves approximately `4.0 GiB` of cast-capable linear/conv layers onto `donor_device` while keeping embeddings, norms, heads, and the remaining layers on `device`. During the forward pass, donor weights cast/stream per layer without keeping the full model resident on `device`.
 
 ### `expert_mode_allocations` syntax
 
@@ -54,13 +54,19 @@ When non-empty (and not `auto`), `expert_mode_allocations` overrides `virtual_vr
 
 ## 3. Complete Node Catalog
 
-Every node below includes a matching in-app help page under `docs/web/docs/<NodeClassName>.md` (accessible via the **Help** icon on any node inside ComfyUI).
+Every node below exports a clean human-readable display name (`NODE_DISPLAY_NAME_MAPPINGS` in `src/loaders/catalog.py`) and includes a matching in-app help page under `docs/web/docs/<NodeClassName>.md` (accessible via the **Help** icon on any node inside ComfyUI). Legacy `*DisTorch2MultiGPU`, `*DisTorchMultiGPU`, and `UNetLoaderLP` aliases are grouped under `multigpu/legacy` (`DEPRECATED = True`).
 
-### Core ComfyUI loaders & utilities
+### Utilities (`multigpu/utilities`)
 
-| Standard MultiGPU | DisTorch2 / Utility | Purpose |
+| Active Node | Legacy Alias (`multigpu/legacy`) | Purpose |
 | --- | --- | --- |
-| [DeviceSelectorMultiGPU](web/docs/DeviceSelectorMultiGPU.md) | [UNetLoaderLP](web/docs/UNetLoaderLP.md) | Reusable `MULTIGPUDEVICE` link source; low-precision CPU-LoRA UNet loader. |
+| [DeviceSelectorMultiGPU](web/docs/DeviceSelectorMultiGPU.md) | [UNetLoaderLP](web/docs/UNetLoaderLP.md) | Reusable `MULTIGPUDEVICE` link source; legacy low-precision CPU-LoRA UNet loader. |
+| [DistributeModelDisTorch2](web/docs/DistributeModelDisTorch2.md) | — | Post-loader device placement and DisTorch2 layer sharding for `MODEL`, `CLIP`, and `VAE` from unwrapped loaders. |
+
+### Core ComfyUI loaders (`multigpu/core`)
+
+| Unified MultiGPU Loader | Legacy DisTorch2 Alias (`multigpu/legacy`) | Purpose |
+| --- | --- | --- |
 | [UNETLoaderMultiGPU](web/docs/UNETLoaderMultiGPU.md) | [UNETLoaderDisTorch2MultiGPU](web/docs/UNETLoaderDisTorch2MultiGPU.md) | Diffusion models (`models/diffusion_models`, FP16/BF16/FP8/INT8 ConvRot). |
 | [CLIPLoaderMultiGPU](web/docs/CLIPLoaderMultiGPU.md) | [CLIPLoaderDisTorch2MultiGPU](web/docs/CLIPLoaderDisTorch2MultiGPU.md) | Single text encoders (Qwen3-VL, Qwen3.5, Gemma, UMT5, T5, CLIP). |
 | [DualCLIPLoaderMultiGPU](web/docs/DualCLIPLoaderMultiGPU.md) | [DualCLIPLoaderDisTorch2MultiGPU](web/docs/DualCLIPLoaderDisTorch2MultiGPU.md) | Dual text encoders (FLUX, SDXL, SD3, Hunyuan). |
@@ -76,9 +82,9 @@ Every node below includes a matching in-app help page under `docs/web/docs/<Node
 | [DiffControlNetLoaderMultiGPU](web/docs/DiffControlNetLoaderMultiGPU.md) | [DiffControlNetLoaderDisTorch2MultiGPU](web/docs/DiffControlNetLoaderDisTorch2MultiGPU.md) | Model-dependent DiffControlNet weights. |
 | [DiffusersLoaderMultiGPU](web/docs/DiffusersLoaderMultiGPU.md) | [DiffusersLoaderDisTorch2MultiGPU](web/docs/DiffusersLoaderDisTorch2MultiGPU.md) | Local Diffusers directory checkpoints. |
 
-### ComfyUI 0.50 `comfy_extras` audio, video & specialty loaders
+### ComfyUI 0.50 `comfy_extras` audio, video & specialty loaders (`multigpu/specialty`)
 
-| Standard MultiGPU | DisTorch2 | Purpose |
+| Unified MultiGPU Loader | Legacy DisTorch2 Alias (`multigpu/legacy`) | Purpose |
 | --- | --- | --- |
 | [LTXAVTextEncoderLoaderMultiGPU](web/docs/LTXAVTextEncoderLoaderMultiGPU.md) | [LTXAVTextEncoderLoaderDisTorch2MultiGPU](web/docs/LTXAVTextEncoderLoaderDisTorch2MultiGPU.md) | LTX-2 / 2.5 audio-video text encoder + connector loader. |
 | [LTXVAudioVAELoaderMultiGPU](web/docs/LTXVAudioVAELoaderMultiGPU.md) | [LTXVAudioVAELoaderDisTorch2MultiGPU](web/docs/LTXVAudioVAELoaderDisTorch2MultiGPU.md) | LTX audio VAE loader. |
@@ -93,7 +99,7 @@ Every node below includes a matching in-app help page under `docs/web/docs/<Node
 | [UpscaleModelLoaderMultiGPU](web/docs/UpscaleModelLoaderMultiGPU.md) | — *(pure `torch.nn`)* | Spandrel ESRGAN / SwinIR / HAT / DAT pixel upscalers. |
 | [FrameInterpolationModelLoaderMultiGPU](web/docs/FrameInterpolationModelLoaderMultiGPU.md) | — *(pure `torch.nn`)* | Native RIFE `IFNet` video frame interpolation models. |
 
-### Ecosystem custom-node providers (registered automatically when installed)
+### Ecosystem custom-node providers (`multigpu/ecosystem/<pack>`, registered automatically when installed)
 
 #### `ComfyUI-GGUF` / `ComfyUI-GGUF-Loader`
 - [UnetLoaderGGUFMultiGPU](web/docs/UnetLoaderGGUFMultiGPU.md) / [UnetLoaderGGUFDisTorch2MultiGPU](web/docs/UnetLoaderGGUFDisTorch2MultiGPU.md) / [UnetLoaderGGUFDisTorchMultiGPU](web/docs/UnetLoaderGGUFDisTorchMultiGPU.md)

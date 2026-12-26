@@ -21,10 +21,14 @@ from .loaders import (
     DeviceSelectorMultiGPU as DeviceSelectorMultiGPU,
 )
 from .loaders import (
+    DistributeModelDisTorch2 as DistributeModelDisTorch2,
+)
+from .loaders import (
     UNetLoaderLP as UNetLoaderLP,
 )
 from .loaders import (
     build_core_node_mappings,
+    build_display_name_mappings,
 )
 from .loaders import (
     override_class as override_class,
@@ -131,8 +135,11 @@ from .runtime import (
 
 NODE_CLASS_MAPPINGS = build_core_node_mappings(GLOBAL_NODE_CLASS_MAPPINGS)
 registration_data = register_optional_providers(NODE_CLASS_MAPPINGS)
+NODE_DISPLAY_NAME_MAPPINGS = build_display_name_mappings(NODE_CLASS_MAPPINGS)
 
 
 def register_and_count(module_names, node_map):
     """Register MultiGPU node wrappers into NODE_CLASS_MAPPINGS."""
-    return _register_provider_map(NODE_CLASS_MAPPINGS, registration_data, module_names, node_map)
+    result = _register_provider_map(NODE_CLASS_MAPPINGS, registration_data, module_names, node_map)
+    NODE_DISPLAY_NAME_MAPPINGS.update(build_display_name_mappings(NODE_CLASS_MAPPINGS))
+    return result

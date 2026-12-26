@@ -5,7 +5,12 @@ import inspect
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
-from ..distorch.compatibility import fixed_allocation, static_output
+from ..distorch.compatibility import (
+    fixed_allocation,
+    offload_mode_input,
+    resolve_offload_allocation,
+    static_output,
+)
 from ..distorch.lora_policy import lora_mode_input, resolve_mode
 from ..runtime.devices import get_device_list
 from .execution import adapt_loader_execution
@@ -162,20 +167,68 @@ def _split_inputs(cls, *, legacy=False, device_name="compute_device"):
     return inputs
 
 
+def _append_unified_sharding_inputs(inputs, devices, *, supports_lora=True):
+    inputs["optional"] = inputs.get("optional", {}).copy()
+    optional = inputs["optional"]
+    optional["offload_mode"] = offload_mode_input()
+    optional["virtual_vram_gb"] = (
+        "FLOAT",
+        {
+            "default": 0.0,
+            "min": 0.0,
+            "max": 128.0,
+            "step": 0.1,
+            "tooltip": "Model memory (GB) to offload onto donor_device when offload_mode is virtual_vram.",
+        },
+    )
+    optional["donor_device"] = (
+        devices,
+        {
+            "default": "cpu",
+            "tooltip": "Secondary GPU or CPU RAM hosting offloaded DisTorch2 layers.",
+        },
+    )
+    optional["expert_mode_allocations"] = (
+        "STRING",
+        {
+            "multiline": False,
+            "default": "",
+            "tooltip": "Explicit byte/ratio split (e.g. 'cuda:0,8gb;cuda:1,4gb;cpu,*' or 'cuda:0,60%;cpu,40%') when offload_mode is expert.",
+        },
+    )
+    optional["eject_models"] = (
+        "BOOLEAN",
+        {
+            "default": False,
+            "tooltip": "Evict unrelated resident models on target and donor GPUs before loading this split.",
+        },
+    )
+    if supports_lora:
+        optional["lora_mode"] = lora_mode_input()
+    return inputs
+
+
+def _supports_disable_dynamic(cls) -> bool:
+    fn = getattr(cls, getattr(cls, "FUNCTION", ""), None)
+    if fn is None:
+        return False
+    try:
+        option = inspect.signature(fn).parameters.get("disable_dynamic")
+    except (TypeError, ValueError):
+        option = None
+    return option is not None and option.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
 def _create_distorch_safetensor_v2_override(
     cls, *, encoder=False, default_device_kwarg=False, direct_model=False
 ):
     cls = _normalize_provider(cls)
     device_param_name = "device" if encoder else "compute_device"
     eject_models_default = False
-    try:
-        option = inspect.signature(getattr(cls, cls.FUNCTION)).parameters.get("disable_dynamic")
-    except (TypeError, ValueError):
-        option = None
-    native_switch = option is not None and option.kind in (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
-    )
+    native_switch = _supports_disable_dynamic(cls)
 
     selected = _device_scope(encoder=encoder)
 
@@ -190,7 +243,8 @@ def _create_distorch_safetensor_v2_override(
             inputs["optional"]["lora_mode"] = lora_mode_input()
             return inputs
 
-        CATEGORY = "multigpu/distorch_2"
+        CATEGORY = "multigpu/legacy"
+        DEPRECATED = True
         FUNCTION = "override"
         TITLE = f"{cls.TITLE if hasattr(cls, 'TITLE') else cls.__name__} (DisTorch2)"
 
@@ -276,7 +330,8 @@ def _legacy_split(cls, *, encoder=False):
         def INPUT_TYPES(node_cls):
             return _split_inputs(cls, legacy=True, device_name="device")
 
-        CATEGORY = "multigpu" if encoder else "multigpu/legacy"
+        CATEGORY = "multigpu/legacy"
+        DEPRECATED = True
         FUNCTION = "override"
         TITLE = f"{getattr(cls, 'TITLE', cls.__name__)} ({'DisTorch' if encoder else 'Legacy'})"
 
@@ -321,51 +376,182 @@ override_class_with_distorch_clip_no_device = override_class_with_distorch_clip
 override_class_with_distorch = override_class_with_distorch_gguf
 
 
-def _standard_loader(cls, *, encoder=False, default_device_kwarg=False, direct_model=False):
+def _standard_loader(
+    cls,
+    *,
+    encoder=False,
+    default_device_kwarg=False,
+    direct_model=False,
+    sharding=True,
+    supports_lora=True,
+    category="multigpu/core",
+):
     from .. import cuda_device_guard
 
     cls = _normalize_provider(cls)
     selected = _device_scope(encoder=encoder)
+    native_switch = _supports_disable_dynamic(cls) if sharding else False
 
-    class NodeOverride(cls):
+    if not sharding:
+
+        class SimpleNodeOverride(cls):
+            @classmethod
+            def INPUT_TYPES(node_cls):
+                return _device_inputs(cls)[0]
+
+            CATEGORY = category
+            FUNCTION = "override"
+
+            def override(self, *args, device=None, **kwargs):
+                with selected(device) as target:
+                    if default_device_kwarg:
+                        kwargs["device"] = "default"
+                    guard = (
+                        cuda_device_guard(target, reason=cls.FUNCTION)
+                        if device is None and not encoder
+                        else nullcontext()
+                    )
+                    with guard:
+                        return (yield getattr(super(), cls.FUNCTION), args, kwargs)
+
+        SimpleNodeOverride.override = adapt_loader_execution(
+            cls, SimpleNodeOverride.override, direct_model=direct_model
+        )
+        return SimpleNodeOverride
+
+    class UnifiedNodeOverride(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
-            return _device_inputs(cls)[0]
+            inputs, devices = _device_inputs(cls)
+            return _append_unified_sharding_inputs(inputs, devices, supports_lora=supports_lora)
 
-        CATEGORY = "multigpu"
+        CATEGORY = category
         FUNCTION = "override"
 
-        def override(self, *args, device=None, **kwargs):
+        @classmethod
+        def IS_CHANGED(
+            node_cls,
+            *_args,
+            device=None,
+            offload_mode="auto",
+            virtual_vram_gb=0.0,
+            donor_device="cpu",
+            expert_mode_allocations="",
+            eject_models=False,
+            lora_mode="auto",
+            **_kwargs,
+        ):
+            settings = (
+                device,
+                offload_mode,
+                virtual_vram_gb,
+                donor_device,
+                expert_mode_allocations,
+                eject_models,
+                lora_mode if supports_lora else "merged",
+            )
+            return hashlib.sha256(repr(settings).encode()).hexdigest()
+
+        def override(
+            self,
+            *args,
+            device=None,
+            offload_mode=None,
+            virtual_vram_gb=0.0,
+            donor_device="cpu",
+            expert_mode_allocations="",
+            eject_models=False,
+            lora_mode="auto",
+            **kwargs,
+        ):
             with selected(device) as target:
                 if default_device_kwarg:
                     kwargs["device"] = "default"
-                guard = (
-                    cuda_device_guard(target, reason=cls.FUNCTION)
-                    if device is None and not encoder
-                    else nullcontext()
+                mode = resolve_mode(lora_mode) if supports_lora else "merged"
+                allocation = resolve_offload_allocation(
+                    target,
+                    offload_mode=offload_mode,
+                    virtual_vram_gb=virtual_vram_gb,
+                    donor_device=donor_device,
+                    expert_mode_allocations=expert_mode_allocations,
                 )
-                with guard:
-                    return (yield getattr(super(), cls.FUNCTION), args, kwargs)
+                fn = getattr(super(), cls.FUNCTION)
+                if not allocation:
+                    guard = (
+                        cuda_device_guard(target, reason=cls.FUNCTION)
+                        if device is None and not encoder
+                        else nullcontext()
+                    )
+                    with guard:
+                        return (yield fn, args, kwargs)
+                if native_switch:
+                    kwargs["disable_dynamic"] = True
+                out = static_output((yield fn, args, kwargs))
+                return _register_split(
+                    out,
+                    allocation,
+                    encoder=encoder,
+                    eject_models=eject_models,
+                    lora_mode=mode,
+                )
 
-    NodeOverride.override = adapt_loader_execution(
-        cls, NodeOverride.override, direct_model=direct_model
+    UnifiedNodeOverride.override = adapt_loader_execution(
+        cls, UnifiedNodeOverride.override, direct_model=direct_model
     )
-    return NodeOverride
+    return UnifiedNodeOverride
 
 
-def override_class(cls, *, direct_model=False):
-    return _standard_loader(cls, direct_model=direct_model)
+def override_class(
+    cls,
+    *,
+    direct_model=False,
+    sharding=True,
+    supports_lora=True,
+    category="multigpu/core",
+):
+    return _standard_loader(
+        cls,
+        direct_model=direct_model,
+        sharding=sharding,
+        supports_lora=supports_lora,
+        category=category,
+    )
 
 
-def override_class_clip(cls):
-    return _standard_loader(cls, encoder=True, default_device_kwarg=True)
+def override_class_clip(
+    cls,
+    *,
+    sharding=True,
+    supports_lora=True,
+    category="multigpu/core",
+):
+    return _standard_loader(
+        cls,
+        encoder=True,
+        default_device_kwarg=True,
+        sharding=sharding,
+        supports_lora=supports_lora,
+        category=category,
+    )
 
 
-def override_class_clip_no_device(cls):
-    return _standard_loader(cls, encoder=True)
+def override_class_clip_no_device(
+    cls,
+    *,
+    sharding=True,
+    supports_lora=True,
+    category="multigpu/core",
+):
+    return _standard_loader(
+        cls,
+        encoder=True,
+        sharding=sharding,
+        supports_lora=supports_lora,
+        category=category,
+    )
 
 
-def override_class_offload(cls, *, text_encoder=False):
+def override_class_offload(cls, *, text_encoder=False, category="multigpu/core"):
     """Also select the text encoder for providers loading both components."""
     from .. import (
         cuda_device_guard,
@@ -384,7 +570,7 @@ def override_class_offload(cls, *, text_encoder=False):
             inputs["optional"]["offload_device"] = (devices, {"default": "cpu"})
             return inputs
 
-        CATEGORY = "multigpu"
+        CATEGORY = category
         FUNCTION = "override"
 
         def override(self, *args, device=None, offload_device=None, **kwargs):

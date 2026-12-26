@@ -670,9 +670,102 @@ class SpecialtyLoaderTests(unittest.TestCase):
             sys.modules.update(saved_mgpu)
 
         registered = entry.NODE_CLASS_MAPPINGS
+        display_names = entry.NODE_DISPLAY_NAME_MAPPINGS
+        self.assertIn("DistributeModelDisTorch2", registered)
+        self.assertEqual(set(display_names), set(registered))
         for name in p4_paired:
             self.assertIn(name + "MultiGPU", registered)
             self.assertIn(name + "DisTorch2MultiGPU", registered)
         for name in p4_standard_only:
             self.assertIn(name + "MultiGPU", registered)
             self.assertNotIn(name + "DisTorch2MultiGPU", registered)
+
+    def test_distribute_model_distorch2_routes_and_shards_model_clip_and_vae(self):
+        folder: Any = ModuleType("folder_paths")
+        folder.get_filename_list = lambda _kind: []
+        nodes_mod: Any = ModuleType("nodes")
+        nodes_mod.NODE_CLASS_MAPPINGS = {}
+        comfy_sd = ModuleType("comfy.sd")
+        comfy_pkg: Any = sys.modules["comfy"]
+        comfy_pkg.sd = comfy_sd
+        with patch.dict(
+            sys.modules,
+            {"folder_paths": folder, "nodes": nodes_mod, "comfy.sd": comfy_sd},
+        ):
+            core_nodes = load_module("loaders.core_nodes")
+
+        dist_cls = core_nodes.DistributeModelDisTorch2
+        self.assertEqual(dist_cls.CATEGORY, "multigpu/utilities")
+        self.assertEqual(dist_cls.RETURN_TYPES, ("MODEL", "CLIP", "VAE"))
+
+        def make_patcher():
+            inner = SimpleNamespace()
+            return SimpleNamespace(
+                model=inner,
+                load_device=torch.device("cuda:0"),
+                offload_device=torch.device("cpu"),
+                cached_patcher_init=None,
+                patches={"lora.weight": [1]},
+                loaded_size=Mock(return_value=1024),
+                detach=Mock(),
+                is_dynamic=lambda: False,
+                add_callback_with_key=Mock(),
+                get_wrappers=Mock(return_value=()),
+                add_wrapper_with_key=Mock(),
+            )
+
+        model_p = make_patcher()
+        clip_p = make_patcher()
+        vae_p = make_patcher()
+        clip_obj = SimpleNamespace(patcher=clip_p)
+        vae_obj = SimpleNamespace(
+            patcher=vae_p,
+            first_stage_model=torch.nn.Conv2d(4, 3, 1),
+            device=torch.device("cuda:0"),
+            vae_dtype=torch.float32,
+            working_dtypes=[torch.float32],
+        )
+
+        node = dist_cls()
+        self.registration.reset_mock()
+        out_m, out_c, out_v = node.distribute(
+            device="cuda:1",
+            offload_mode="virtual_vram",
+            virtual_vram_gb=2.5,
+            donor_device="cpu",
+            model=model_p,
+            clip=clip_obj,
+            vae=vae_obj,
+            eject_models=True,
+            lora_mode="runtime",
+        )
+        assert out_m is not None and out_c is not None and out_v is not None
+        self.assertEqual(out_m.load_device, torch.device("cuda:1"))
+        self.assertEqual(out_c.patcher.load_device, torch.device("cuda:1"))
+        self.assertEqual(out_v.patcher.load_device, torch.device("cuda:1"))
+        self.assertIn("cuda:1;2.5;cpu", out_m._distorch_v2_meta["full_allocation"])
+        self.assertTrue(out_m._distorch_v2_meta["eject_models"])
+        self.assertTrue(out_c.patcher.is_clip)
+        self.assertFalse(out_c.patcher._distorch_v2_meta["eject_models"])
+        self.assertEqual(out_v.patcher._distorch_v2_meta["lora_mode"], "merged")
+        self.assertEqual(self.registration.call_count, 3)
+
+        # Unconnected optional inputs stay None and offload_mode='auto' skips DisTorch2 hooks.
+        self.registration.reset_mock()
+        auto_m = make_patcher()
+        only_m, none_c, none_v = node.distribute(
+            device="cuda:1",
+            offload_mode="auto",
+            virtual_vram_gb=4.0,
+            model=auto_m,
+        )
+        assert only_m is not None
+        self.assertIsNone(none_c)
+        self.assertIsNone(none_v)
+        self.assertEqual(only_m.load_device, torch.device("cuda:1"))
+        self.assertFalse(hasattr(only_m, "_distorch_v2_meta"))
+        self.registration.assert_not_called()
+        self.assertNotEqual(
+            dist_cls.IS_CHANGED(device="cuda:0", offload_mode="auto"),
+            dist_cls.IS_CHANGED(device="cuda:0", offload_mode="virtual_vram"),
+        )

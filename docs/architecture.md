@@ -57,9 +57,10 @@ flowchart TD
     Entry["__init__.py & src/__init__.py (Public Facade)"]
 
     subgraph Loaders["src/loaders/ (Core & comfy_extras Wrappers)"]
-        CN["core_nodes.py (52 Core & Specialty Mappings)"]
+        CN["core_nodes.py (53 Core, Specialty & Utility Mappings)"]
         CK["checkpoints.py (Independent UNet / CLIP / VAE Placement)"]
-        FA["factories.py (V1/V3 Normalization & Wrapper Factories)"]
+        FA["factories.py (Unified MultiGPU + Legacy DisTorch Factories)"]
+        CA["catalog.py (Display Names & Search Aliases)"]
         EX["execution.py (Sync/Async _ScopedAwaitable Adapter)"]
     end
 
@@ -104,7 +105,7 @@ flowchart TD
 | --- | --- | --- |
 | `src/runtime/` | `context.py`, `devices.py`, `p2p.py`, `routing.py`, `dynamic_traversal.py`, `diagnostics.py` | Task-local device `ContextVar`s, `torch.cuda.set_device` scopes, AIMDO context readiness checks, CUDA P2P probing, instance-level output routing, and non-recursive `_load_list` fallback for models deeper than 200 levels. |
 | `src/distorch/` | `safetensors.py`, `donor_memory.py`, `lora_policy.py`, `memory_math.py`, `compatibility.py` | Unique parameter/scale byte accounting, allocation-string parsing, leaf-module assignment across compute and donor devices, donor VRAM eviction, partial CPU eviction, cross-GPU quantized metadata allocation guards, and LoRA policy selection. |
-| `src/loaders/` | `factories.py`, `execution.py`, `checkpoints.py`, `core_nodes.py` | V3-to-V1 node normalization, shallow schema extension, task-isolated sync/async execution, multi-pass independent checkpoint placement, and registration of all 52 core and `comfy_extras` nodes. |
+| `src/loaders/` | `factories.py`, `execution.py`, `checkpoints.py`, `core_nodes.py`, `catalog.py` | V3-to-V1 node normalization, unified `*MultiGPU` `offload_mode` sharding + `DistributeModelDisTorch2` post-loader distribution, `NODE_DISPLAY_NAME_MAPPINGS` & `SEARCH_ALIASES`, task-isolated sync/async execution, multi-pass independent checkpoint placement, and registration of all 53 core, `comfy_extras`, and utility nodes. |
 | `src/providers/` | `registry.py`, `_onnx.py`, `gguf.py`, `wanvideo.py`, `kandinsky_sr2.py`, `llama_cpp.py`, `impact.py`, `vae_utils.py`, `kjnodes.py`, `ausboss.py`, `optional_packs.py` | Tolerant directory discovery and isolated adapters for 15 third-party custom-node packs whose loaders or inference loops bypass standard `ModelPatcher` placement. |
 
 ---
@@ -125,6 +126,7 @@ When ComfyUI builds `/object_info`, `server.py` checks `issubclass(obj_class, _C
 
 - **Shallow map isolation**: `_device_inputs` copies only the top-level dict and the modified `required` or `optional` sub-dict. Provider metadata containing non-deepcopyable objects (locks, closures, custom sentinels) is never passed through `copy.deepcopy`.
 - **In-place `device` replacement**: Loaders that already declare a narrow `required["device"]` (such as `CLIPLoader`'s `["default", "cpu"]` or `VAELoaderKJ`'s `["main_device", "cpu"]`) have `required["device"]` upgraded in place to the full `get_device_list()` (`["cpu", "cuda:0", "cuda:1", ...]`), preserving exact canvas widget order without creating a duplicate optional `device` socket.
+- **Unified `offload_mode` & non-destructive progressive disclosure (`docs/web/js/multigpu_ui.js`)**: `ModelPatcher`-backed `*MultiGPU` loaders append `offload_mode` (`["auto", "virtual_vram", "expert"]`, default `"auto"`) plus `virtual_vram_gb`, `donor_device`, `expert_mode_allocations`, `eject_models`, and conditional `lora_mode` *after* `device` so positional `widgets_values` in existing workflows remain unchanged. On the ComfyUI 0.50 frontend, `multigpu_ui.js` toggles `widget.hidden` and zero-height `computeSize` without splicing `node.widgets`, keeping `auto` nodes compact while preserving `graphToPrompt()` serialization. Legacy `*DisTorch2MultiGPU`, `*DisTorchMultiGPU`, and `UNetLoaderLP` classes carry `DEPRECATED = True` under `multigpu/legacy`.
 
 ### Async state isolation (`_ScopedAwaitable`)
 

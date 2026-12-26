@@ -136,3 +136,51 @@ class CheckpointAPITests(unittest.TestCase):
             self.load()
         self.assertEqual(self.core.call_count, 1)
         self.register.assert_not_called()
+
+    def test_unified_checkpoint_loader_supports_four_arg_placement_and_optional_sharding(self):
+        adv_cls = self.loader.CheckpointLoaderAdvancedMultiGPU
+        dt2_cls = self.loader.CheckpointLoaderAdvancedDisTorch2MultiGPU
+        self.assertEqual(adv_cls.CATEGORY, "multigpu/core")
+        self.assertFalse(getattr(adv_cls, "DEPRECATED", False))
+        self.assertEqual(dt2_cls.CATEGORY, "multigpu/legacy")
+        self.assertTrue(dt2_cls.DEPRECATED)
+
+        schema = adv_cls.INPUT_TYPES()
+        self.assertEqual(
+            list(schema["required"]),
+            ["ckpt_name", "unet_device", "clip_device", "vae_device"],
+        )
+        self.assertEqual(schema["optional"]["unet_offload_mode"][1]["default"], "auto")
+        self.assertEqual(schema["optional"]["clip_offload_mode"][1]["default"], "auto")
+
+        loader = adv_cls()
+        # Classic 4-argument call keeps native dynamic loading without DisTorch2 hooks.
+        self.assertEqual(
+            loader.load_checkpoint("ckpt.safetensors", "cuda:0", "cuda:0", "cuda:0"),
+            (self.model, self.clip, self.vae),
+        )
+        self.assertFalse(self.core.call_args.kwargs["disable_dynamic"])
+        self.register.assert_not_called()
+
+        # Unified per-component sharding activates DisTorch2 independently for UNet and CLIP.
+        self.core.reset_mock()
+        loader.load_checkpoint(
+            "ckpt.safetensors",
+            "cuda:0",
+            "cuda:0",
+            "cuda:0",
+            unet_offload_mode="virtual_vram",
+            unet_virtual_vram_gb=4.0,
+            unet_donor_device="cpu",
+            clip_offload_mode="expert",
+            clip_expert_mode_allocations="cuda:0,1gb;cpu,*",
+            eject_models=True,
+            lora_mode="runtime",
+        )
+        self.assertTrue(self.core.call_args.kwargs["disable_dynamic"])
+        self.assertIn("cuda:0;4.0;cpu", self.model._distorch_v2_meta["full_allocation"])
+        self.assertEqual(
+            self.clip.patcher._distorch_v2_meta["full_allocation"], "cuda:0,1gb;cpu,*#cuda:0"
+        )
+        self.assertTrue(self.clip.patcher.is_clip)
+        self.assertEqual(self.model._distorch_v2_meta["lora_mode"], "runtime")

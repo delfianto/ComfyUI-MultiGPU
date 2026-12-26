@@ -215,7 +215,7 @@ class LlamaCppModelLoaderMultiGPU:
     RETURN_TYPES = ("LLAMACPPMODEL",)
     RETURN_NAMES = ("llama_model",)
     FUNCTION = "loadmodel"
-    CATEGORY = "multigpu/llama-cpp-vlm"
+    CATEGORY = "multigpu/ecosystem/llama_cpp"
     TITLE = "Llama-cpp Model Loader (MultiGPU)"
 
     def loadmodel(

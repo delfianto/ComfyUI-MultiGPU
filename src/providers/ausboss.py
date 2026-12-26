@@ -11,7 +11,12 @@ from typing import Any
 import nodes
 import torch
 
-from ..distorch.compatibility import fixed_allocation, static_output
+from ..distorch.compatibility import (
+    fixed_allocation,
+    offload_mode_input,
+    resolve_offload_allocation,
+    static_output,
+)
 from ..distorch.donor_memory import allocation_scope
 from ..distorch.safetensors import register_patched_safetensor_modelpatcher
 from ..runtime.devices import get_device_list
@@ -122,7 +127,7 @@ def _flashvsr_placement_scope(
 
 
 class AusBossFlashVSRUpscaleMultiGPU:
-    """Delegate FlashVSR 1.3B video super-resolution to ausboss-nodes with GPU/CPU placement."""
+    """Delegate FlashVSR 1.3B video super-resolution to ausboss-nodes with GPU/CPU placement and sharding."""
 
     @classmethod
     def _provider(cls):
@@ -137,26 +142,85 @@ class AusBossFlashVSRUpscaleMultiGPU:
             devices,
             {"default": default_dev, "tooltip": "Target device for FlashVSR 1.3B inference."},
         )
+        optional["offload_mode"] = offload_mode_input()
+        optional["virtual_vram_gb"] = (
+            "FLOAT",
+            {"default": 0.0, "min": 0.0, "max": 128.0, "step": 0.1},
+        )
+        optional["donor_device"] = (devices, {"default": "cpu"})
+        optional["expert_mode_allocations"] = (
+            "STRING",
+            {
+                "multiline": False,
+                "default": "",
+                "tooltip": "Optional expert DisTorch2 allocation string for FlashVSR 1.3B.",
+            },
+        )
+        optional["eject_models"] = ("BOOLEAN", {"default": False})
         base["optional"] = optional
         return base
 
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("frames",)
     FUNCTION = "upscale"
-    CATEGORY = "multigpu/ausboss"
-    TITLE = "FlashVSR Upscale (MultiGPU)"
+    CATEGORY = "multigpu/ecosystem/ausboss"
+    TITLE = "FlashVSR 1.3B Upscale (MultiGPU)"
 
-    def upscale(self, *args, device=None, **kwargs):
+    @classmethod
+    def IS_CHANGED(
+        cls,
+        *_args,
+        device=None,
+        offload_mode="auto",
+        virtual_vram_gb=0.0,
+        donor_device="cpu",
+        expert_mode_allocations="",
+        eject_models=False,
+        **_kwargs,
+    ):
+        settings = (
+            device,
+            offload_mode,
+            virtual_vram_gb,
+            donor_device,
+            expert_mode_allocations,
+            eject_models,
+        )
+        return hashlib.sha256(repr(settings).encode()).hexdigest()
+
+    def upscale(
+        self,
+        *args,
+        device=None,
+        offload_mode=None,
+        virtual_vram_gb=0.0,
+        donor_device="cpu",
+        expert_mode_allocations="",
+        eject_models=False,
+        **kwargs,
+    ):
         _, default_dev = _default_device()
         target = str(device or default_dev)
+        allocation = resolve_offload_allocation(
+            target,
+            offload_mode=offload_mode,
+            virtual_vram_gb=virtual_vram_gb,
+            donor_device=donor_device,
+            expert_mode_allocations=expert_mode_allocations,
+        )
         provider_cls = self._provider()
         fn_name = getattr(provider_cls, "FUNCTION", "upscale")
-        with _flashvsr_placement_scope(provider_cls, target):
+        with _flashvsr_placement_scope(
+            provider_cls,
+            target,
+            allocation=allocation,
+            eject_models=eject_models,
+        ):
             return getattr(provider_cls(), fn_name)(*args, **kwargs)
 
 
 class AusBossFlashVSRUpscaleDisTorch2MultiGPU(AusBossFlashVSRUpscaleMultiGPU):
-    """FlashVSR 1.3B video super-resolution with DisTorch2 donor VRAM/RAM layer splitting."""
+    """Legacy DisTorch2 alias for FlashVSR 1.3B video super-resolution."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -181,7 +245,8 @@ class AusBossFlashVSRUpscaleDisTorch2MultiGPU(AusBossFlashVSRUpscaleMultiGPU):
         base["optional"] = optional
         return base
 
-    CATEGORY = "multigpu/distorch_2"
+    CATEGORY = "multigpu/legacy"
+    DEPRECATED = True
     TITLE = "FlashVSR Upscale (DisTorch2)"
 
     @classmethod
@@ -252,7 +317,7 @@ class AusBossLaMaInpaintMultiGPU:
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("image",)
     FUNCTION = "inpaint"
-    CATEGORY = "multigpu/ausboss"
+    CATEGORY = "multigpu/ecosystem/ausboss"
     TITLE = "LaMa Inpaint (MultiGPU)"
 
     @classmethod

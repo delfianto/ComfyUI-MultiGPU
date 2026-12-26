@@ -5,9 +5,10 @@ Personal fork of the archived [pollockjj/ComfyUI-MultiGPU](https://github.com/po
 ## Highlights
 
 - **Native ComfyUI 0.50 integration without global monkey-patching**: Core selectors (`get_torch_device`, `text_encoder_device`), `load_models_gpu`, `soft_empty_cache`, and `ModelPatcher` class methods keep their original identities. Placement uses task-local `ContextVar` scopes, instance callbacks, and native patcher retargeting.
-- **DynamicVRAM + DisTorch2 coexistence**: `*DisTorch2MultiGPU` nodes default to `virtual_vram_gb = 0.0` (`lora_mode = "auto"`, `eject_models = False`), preserving ComfyUI's native AIMDO DynamicVRAM path out of the box. Raising `virtual_vram_gb` or setting `expert_mode_allocations` splits cast-capable `.safetensors`, INT8/INT4 ConvRot, FP8, and GGUF layers across a compute GPU and donor VRAM or host RAM.
-- **Full ComfyUI 0.50 core and `comfy_extras` coverage (52 nodes)**: Diffusion UNets, single through quadruple CLIPs, VAEs, advanced/simple/image-only/unCLIP checkpoints, ControlNets, LTXAV text & audio VAEs, native audio encoders, model patches, latent & spatial upscalers, RAFT optical flow, RIFE frame interpolation, Depth Anything 3, MoGe, background removal, and SAM3D Body.
-- **Ecosystem custom-node providers (68 optional nodes across 15 packs)**: Dynamic schema-delegating adapters for `ComfyUI-GGUF`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, `ausboss-nodes` (FlashVSR 1.3B & LaMa), `ComfyUI-WanVideoWrapper`, `ComfyUI-Florence2`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`, and legacy packs (`ComfyUI-LTXVideo`, `ComfyUI_bitsandbytes_NF4`, `x-flux-comfyui`).
+- **Unified single-loader UI with progressive disclosure**: Every `ModelPatcher`-backed `*MultiGPU` loader now unifies single-device placement (`device`) and DisTorch2 layer sharding (`offload_mode`: `auto`, `virtual_vram`, or `expert`) in one compact node. In the default `auto` mode, the frontend extension (`docs/web/js/multigpu_ui.js`) collapses sharding sliders into a compact native-sized card while preserving ComfyUI's AIMDO DynamicVRAM path; switching `offload_mode` reveals `virtual_vram_gb` / `donor_device` or `expert_mode_allocations` in place without rewiring links.
+- **Composable `DistributeModelDisTorch2` utility + clean menus**: Adds `Distribute Model / CLIP / VAE (DisTorch2)` (`DistributeModelDisTorch2`) under `multigpu/utilities` as a post-loader escape hatch for unwrapped third-party loaders, exports human-readable `NODE_DISPLAY_NAME_MAPPINGS` + `SEARCH_ALIASES` across all 121 nodes, organizes menus into `multigpu/{core,specialty,utilities,ecosystem/*}`, and marks the 44 redundant `*DisTorch2MultiGPU` / `*DisTorchMultiGPU` / `UNetLoaderLP` classes `DEPRECATED = True` under `multigpu/legacy` (48% fewer visible menu entries with 100% saved-workflow compatibility).
+- **Full ComfyUI 0.50 core and `comfy_extras` coverage (53 nodes: 28 active + 25 legacy aliases)**: Diffusion UNets, single through quadruple CLIPs, VAEs, advanced/simple/image-only/unCLIP checkpoints, ControlNets, LTXAV text & audio VAEs, native audio encoders, model patches, latent & spatial upscalers, RAFT optical flow, RIFE frame interpolation, Depth Anything 3, MoGe, background removal, SAM3D Body, `DeviceSelectorMultiGPU`, and `DistributeModelDisTorch2`.
+- **Ecosystem custom-node providers (68 optional nodes: 49 active + 19 legacy aliases across 15 packs)**: Dynamic schema-delegating adapters for `ComfyUI-GGUF`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, `ausboss-nodes` (FlashVSR 1.3B & LaMa), `ComfyUI-WanVideoWrapper`, `ComfyUI-Florence2`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`, and legacy packs (`ComfyUI-LTXVideo`, `ComfyUI_bitsandbytes_NF4`, `x-flux-comfyui`).
 
 ## Scope and disclaimer
 
@@ -28,27 +29,28 @@ Keep only one MultiGPU checkout in `custom_nodes/` so duplicate node names or le
 
 | Use case | Recommended node & settings |
 | --- | --- |
-| Pin an encoder, VAE, or detector to another GPU or CPU | Use `*MultiGPU` (`CLIPLoaderMultiGPU`, `VAELoaderMultiGPU`, `UltralyticsDetectorProviderMultiGPU`, `SAMLoaderMultiGPU`) and select `device` (`cuda:0`, `cuda:1`, `cpu`). |
-| Place checkpoint UNet, CLIP, and VAE on separate devices | Use `CheckpointLoaderAdvancedMultiGPU` (or `CheckpointLoaderKJMultiGPU`) to pick `unet_device`, `clip_device`, and `vae_device` independently. |
-| Offload excess UNet or large VLM/CLIP layers to RAM or GPU 2 | Use `*DisTorch2MultiGPU`, pick `compute_device` (e.g. `cuda:0`), `donor_device` (`cpu` or `cuda:1`), and set `virtual_vram_gb` (e.g. `4.0`). |
-| Defer completely to ComfyUI DynamicVRAM inside a DisTorch2 graph | Default out of the box (`virtual_vram_gb = 0.0` with an empty expert string), or set `donor_device` to `cpu` and `expert_mode_allocations` to `auto`. |
-| Exact multi-device sharding | Use `expert_mode_allocations` in bytes (`cuda:0,6gb;cpu,*`) or ratios (`cuda:0,60%;cuda:1,40%`). |
+| Pin a UNet, encoder, VAE, or detector to another GPU or CPU (native DynamicVRAM) | Use `*MultiGPU` (`UNETLoaderMultiGPU`, `CLIPLoaderMultiGPU`, `VAELoaderMultiGPU`, `UltralyticsDetectorProviderMultiGPU`, `SAMLoaderMultiGPU`), pick `device` (`cuda:0`, `cuda:1`, `cpu`), and leave `offload_mode` on `auto`. |
+| Place checkpoint UNet, CLIP, and VAE on separate devices (with optional sharding) | Use `CheckpointLoaderAdvancedMultiGPU` (or `CheckpointLoaderKJMultiGPU`) to pick `unet_device`, `clip_device`, and `vae_device` independently, and set `unet_offload_mode` / `clip_offload_mode` if sharding is needed. |
+| Offload excess UNet or large VLM/CLIP layers to RAM or GPU 2 | On the same `*MultiGPU` loader, switch `offload_mode` to `virtual_vram`, pick `donor_device` (`cpu` or `cuda:1`), and set `virtual_vram_gb` (e.g. `4.0`). |
+| Exact multi-device sharding | Switch `offload_mode` to `expert` and set `expert_mode_allocations` in bytes (`cuda:0,6gb;cpu,*`) or ratios (`cuda:0,60%;cuda:1,40%`). |
+| Route or shard `MODEL` / `CLIP` / `VAE` from an unwrapped third-party loader | Insert `DistributeModelDisTorch2` (`multigpu/utilities`) after the loader and select `device` + `offload_mode`. |
 | Pin `llama.cpp` GGUF VLMs or split MoE layers | Use `llama_cpp_model_loaderMultiGPU` with `device`, `split_mode`, `tensor_split`, and `n_cpu_moe`. |
 
 ## Node family summary
 
-| Category | Node count | Source module |
-| --- | ---: | --- |
-| Core & `comfy_extras` loaders (`MultiGPU` + `DisTorch2MultiGPU` + utilities) | 52 | `src/loaders/core_nodes.py`, `src/loaders/checkpoints.py` |
-| `ComfyUI-GGUF` / `ComfyUI-GGUF-Loader` (`MultiGPU`, `DisTorch2`, legacy `DisTorch`) | 18 | `src/providers/gguf.py` |
-| `ComfyUI-WanVideoWrapper` | 20 | `src/providers/wanvideo.py` |
-| `ComfyUI-KJNodes` (`CheckpointLoaderKJ`, `DiffusionModelLoaderKJ`, `GGUFLoaderKJ`, `VAELoaderKJ`) | 8 | `src/providers/kjnodes.py` |
-| `ComfyUI-Impact-Pack` & `ComfyUI-Impact-Subpack` (`SAMLoader`, `ONNXDetectorProvider`, `UltralyticsDetectorProvider`) | 3 | `src/providers/impact.py` |
-| `ausboss-nodes` (`FlashVSRUpscale` + `DisTorch2`, `LaMaInpaint`) | 3 | `src/providers/ausboss.py` |
-| `ComfyUI-Kandinsky-ImageSR2` (`MultiGPU` + `DisTorch2`) | 2 | `src/providers/kandinsky_sr2.py` |
-| `ComfyUI-VAE-Utils` (`CustomVAELoader` `MultiGPU` + `DisTorch2`) | 2 | `src/providers/vae_utils.py` |
-| `ComfyUI-llama-cpp_vllm` (`llama_cpp_model_loaderMultiGPU`) | 1 | `src/providers/llama_cpp.py` |
-| Optional third-party packs (`Florence2`, `MMAudio`, `PuLID`, `LTXVideo`, `NF4`, `XLabs`) | 11 | `src/providers/optional_packs.py` |
+| Menu category | Active | Legacy (hidden) | Source module |
+| --- | ---: | ---: | --- |
+| `multigpu/core` & `multigpu/specialty` & `multigpu/utilities` | 28 | 25 | `src/loaders/core_nodes.py`, `src/loaders/checkpoints.py` |
+| `multigpu/ecosystem/gguf` (`ComfyUI-GGUF` / `ComfyUI-GGUF-Loader`) | 6 | 12 | `src/providers/gguf.py` |
+| `multigpu/ecosystem/wanvideo` (`ComfyUI-WanVideoWrapper`) | 20 | 0 | `src/providers/wanvideo.py` |
+| `multigpu/ecosystem/kjnodes` (`ComfyUI-KJNodes`) | 4 | 4 | `src/providers/kjnodes.py` |
+| `multigpu/ecosystem/impact` (`Impact-Pack` & `Impact-Subpack`) | 3 | 0 | `src/providers/impact.py` |
+| `multigpu/ecosystem/ausboss` (`ausboss-nodes` FlashVSR & LaMa) | 2 | 1 | `src/providers/ausboss.py` |
+| `multigpu/ecosystem/kandinsky` (`ComfyUI-Kandinsky-ImageSR2`) | 1 | 1 | `src/providers/kandinsky_sr2.py` |
+| `multigpu/ecosystem/vae_utils` (`ComfyUI-VAE-Utils`) | 1 | 1 | `src/providers/vae_utils.py` |
+| `multigpu/ecosystem/llama_cpp` (`ComfyUI-llama-cpp_vllm`) | 1 | 0 | `src/providers/llama_cpp.py` |
+| `multigpu/ecosystem/{florence2,mmaudio,pulid,ltxvideo,nf4,xlabs}` | 11 | 0 | `src/providers/optional_packs.py` |
+| **Total** | **77** | **44** | **121 registered classes** |
 
 ## Documentation
 
