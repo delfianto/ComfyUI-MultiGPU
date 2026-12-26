@@ -1,31 +1,24 @@
 # WanVideoTextEncodeCachedMultiGPU
 
-`WanVideoTextEncodeCachedMultiGPU` is a convenience wrapper that loads a Wan T5 encoder on demand, produces prompt embeddings, and fully unloads the encoder when finished. It favours disk caching so repeated prompts can reuse saved embeddings without re-running the model.
+Loads and encodes UMT5 prompts with disk/memory caching on `load_device`.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | `STRING` | T5 encoder to load from `ComfyUI/models/text_encoders`. |
-| `precision` | `STRING` | Precision for the temporary encoder (`fp32` or `bf16`). |
-| `positive_prompt` | `STRING` | Prompt text for the conditioned branch. |
-| `negative_prompt` | `STRING` | Prompt text for the unconditioned branch. |
-| `quantization` | `STRING` | FP8 switch (`disabled` or `fp8_e4m3fn`). |
-| `use_disk_cache` | `BOOLEAN` | Enables Wan disk caching for embeddings. |
-| `load_device` | `STRING` | MultiGPU device that will host the one-shot encoder. |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `extender_args` | `WANVIDEOPROMPTEXTENDER_ARGS` | Configuration for Wan prompt extender helpers. |
+| `model_name` | `COMBO` | UMT5 filename. |
+| `precision` | `COMBO` | Precision. |
+| `positive_prompt` | `STRING` | Positive prompt. |
+| `negative_prompt` | `STRING` | Negative prompt. |
+| `load_device` | `COMBO` | Execution device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `text_embeds` | `WANVIDEOTEXTEMBEDS` | Positive/negative embedding bundle for Wan samplers. |
-| `negative_text_embeds` | `WANVIDEOTEXTEMBEDS` | Negative-only embeddings (for workflows that split branches). |
-| `positive_prompt` | `STRING` | The positive prompt as finalised by the extender (handy for preview nodes). |
+| `text_embeds` | `WANVIDEOTEXTEMBEDS` | Positive/negative embeddings. |
+| `negative_text_embeds` | `WANVIDEOTEXTEMBEDS` | Negative embeddings. |
+| `positive_prompt` | `STRING` | Resolved prompt text. |

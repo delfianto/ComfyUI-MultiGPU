@@ -1,19 +1,20 @@
 # CLIPLoaderMultiGPU
 
-The `CLIPLoaderMultiGPU` node is used to load CLIP text encoder models with device selection capability, enabling users to specify which GPU or device should be used for model execution.
+Loads single text/VLM encoders (`models/text_encoders` / `models/clip`) across SD, Flux, Wan, Qwen Image, MOSS Image, Krea2, Fibo2, MiniMax, LTXV, and Ideogram.
 
-This node automatically detects models located in the `ComfyUI/models/clip` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `CLIPLoader`
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `clip_name` | `STRING` | The name of the CLIP model to load. |
-| `type` | `STRING` | The type of CLIP model (e.g., 'stable_diffusion', 'stable_diffusion_xl'). |
-| `device` | `STRING` | Target device for text encoder compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
+| `clip_name` | `COMBO` | Text encoder filename. |
+| `type` | `COMBO` | Architecture tokenizer/encoder family. |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `CLIP` | `CLIP` | The loaded CLIP text encoder model. |
+| `CLIP` | `CLIP` | Routed `CLIP` text encoder. |

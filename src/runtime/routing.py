@@ -17,6 +17,7 @@ _CODEC_METHODS = (
     "decode",
     "encode_tiled",
     "decode_tiled",
+    "decode_tiled_3d",
     "encode_image",
     "encode_audio",
     "generate_abc",

@@ -1,52 +1,33 @@
 # UnetLoaderGGUFDisTorch2MultiGPU
 
-The `UnetLoaderGGUFDisTorch2MultiGPU` node is used to load GGUF format UNet models with DisTorch2 distributed tensor allocation, enabling advanced multi-device VRAM management to handle larger models across multiple GPUs.
+Loads GGUF-quantized diffusion models via `ComfyUI-GGUF` with dynamic upstream schema delegation. Includes DisTorch2 distributed layer sharding across compute and donor devices.
 
-This node automatically detects models located in the `ComfyUI/models/unet_gguf` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
+- **Category**: `multigpu/distorch_2`
+- **Upstream / source**: `ComfyUI-GGUF` (`src/providers/gguf.py`)
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `unet_name` | `STRING` | The name of the GGUF format UNet model to load. |
-| `compute_device` | `STRING` | Target device for compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
-| `virtual_vram_gb` | `FLOAT` | Amount of virtual VRAM in gigabytes to allocate for distributed tensor management (default: 4.0, range: 0.0-128.0). |
-| `donor_device` | `STRING` | Device to donate VRAM from when allocating virtual memory (default: 'cpu'). |
-| `expert_mode_allocations` | `STRING` | Advanced allocation string for expert users to manually specify device/ratio distributions (e.g., 'cuda:0,50%;cpu,*'). Use `auto` with a CPU donor to let ComfyUI manage placement and Dynamic VRAM when supported. |
-| `lora_mode` | `COMBO` | Fixed splits only. Use `merged` (default) at load, `runtime` on eligible layers during execution, or `auto` for runtime patches on packed ComfyUI and FP8 base weights. Choose `native` to merge on compute and apply compatible donor patches at runtime. |
-| `eject_models` | `BOOLEAN` | Whether to unload ALL models from the target device before loading this model, enabling deterministic model eviction for testing and memory management (default: true). |
+| `unet_name` | `COMBO` | GGUF diffusion filename from `models/diffusion_models` / `models/unet`. |
+| `compute_device` | `COMBO` | Primary execution device for activations and resident layers (`cuda:0`, `cuda:1`, `cpu`). |
+| `virtual_vram_gb` | `FLOAT` | Amount of model storage in GiB to offload onto `donor_device` (default `4.0`, range `0.0` to `128.0`). |
+| `donor_device` | `COMBO` | Device that stores offloaded layers (`cpu` by default, or another GPU such as `cuda:1`). |
+| `expert_mode_allocations` | `STRING` | Optional byte/ratio allocation string (e.g. `cuda:0,6gb;cpu,*`) or `auto` with `cpu` donor for native DynamicVRAM. |
+| `eject_models` | `BOOLEAN` | Evict inactive resident models before loading this split (default `True` for UNet/VAE, `False` for encoders). |
+| `lora_mode` | `COMBO` | Adapter policy for fixed splits: `merged`, `runtime`, `auto`, or `native`. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `MODEL` | `MODEL` | The loaded GGUF format UNet model with DisTorch2 distributed allocation applied. |
+| `MODEL` | `MODEL` | Routed `GGUFModelPatcher`. |
 
-## DisTorch2 Distributed Loading
+## DisTorch2 Distributed Layer Allocation
 
-DisTorch2 is an advanced memory management system that enables loading and running large diffusion models across multiple GPUs by intelligently distributing tensor allocations. Instead of loading an entire model on a single device, DisTorch2 splits the model's layers across available devices while maintaining computational efficiency.
+DisTorch2 splits cast-capable linear and convolutional layers across `compute_device` and one or more donor devices (`cpu` RAM or a secondary GPU) so weights exceed single-card VRAM without unloading the pipeline.
 
-### Key Concepts
-
-**Virtual VRAM Allocation**: Artificially increases the available VRAM on the compute device by borrowing memory capacity from donor devices through intelligent tensor distribution.
-
-**Expert Mode Allocations**: Advanced users can manually specify exactly how much of the model should be placed on each device using ratio or byte-based allocation strings.
-
-### Allocation Examples
-
-**Basic Virtual VRAM Mode**:
-- `compute_device`: `cuda:0`
-- `virtual_vram_gb`: `8.0`
-- `donor_device`: `cuda:1`
-- Result: Loads model as if cuda:0 had 8GB more VRAM available, using cuda:1 as memory donor.
-
-**Expert Ratio Allocation**:
-- `expert_mode_allocations`: `cuda:0,60%;cuda:1,30%;cpu,10%`
-- Distributes model layers with 60% on GPU 0, 30% on GPU 1, and 10% on CPU.
-
-**Expert Byte Allocation**:
-- `expert_mode_allocations`: `cuda:0,4gb;cuda:1,2gb;cpu,*`
-- Allocates exactly 4GB to cuda:0, 2GB to cuda:1, and remaining to CPU.
-
-**Mixed Mode**:
-Combines virtual VRAM with expert allocations for complex multi-device scenarios.
+- **Standard slider**: Set `compute_device` (e.g. `cuda:0`), `donor_device` (`cpu` or `cuda:1`), and `virtual_vram_gb` (e.g. `4.0`) to offload that budget of model layers onto the donor.
+- **Native DynamicVRAM passthrough**: Set `donor_device` to `cpu` and `expert_mode_allocations` to `auto` (or `virtual_vram_gb` to `0.0` with an empty expert string) to delegate placement and `comfy-aimdo` DynamicVRAM completely to ComfyUI.
+- **Expert allocations**: Specify exact byte or percentage splits across devices, such as `cuda:0,8gb;cpu,*` or `cuda:0,60%;cuda:1,40%`.
+- **LoRA policies (`lora_mode`)**: `merged` merges at load time; `runtime` evaluates adapters per forward pass; `auto` uses runtime hooks for quantized INT4/INT8 ConvRot and FP8 base weights while merging FP16/BF16; `native` follows ComfyUI static low-VRAM policy.

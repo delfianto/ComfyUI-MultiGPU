@@ -1,18 +1,19 @@
 # VAELoaderMultiGPU
 
-The `VAELoaderMultiGPU` node is used to load VAE (Variational Autoencoder) models with device selection capability, enabling users to specify which GPU or device should be used for model execution.
+Loads image, 3D video, or audio autoencoders from `models/vae` with guarded encode/decode/tiled device contexts.
 
-This node automatically detects models located in the `ComfyUI/models/vae` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `VAELoader`
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `vae_name` | `STRING` | The name of the VAE model to load. |
-| `device` | `STRING` | Target device for compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
+| `vae_name` | `COMBO` | VAE filename or `taesd` approximation. |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `VAE` | `VAE` | The loaded VAE decoder/encoder model. |
+| `VAE` | `VAE` | Routed `VAE` instance. |

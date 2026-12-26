@@ -1,23 +1,18 @@
 # UNetLoaderLP
 
-`UNetLoaderLP` is a low-precision variant of the standard UNet loader that disables high-precision LoRA tensors for CPU-stored models, freeing additional host memory while remaining compatible with MultiGPU device routing.
+Loads a diffusion model from `models/diffusion_models` (`unet`) with `_distorch_high_precision_loras = False` to minimize host RAM footprint for CPU-offloaded LoRA patches.
+
+- **Category**: `loaders`
+- **Upstream / source**: ComfyUI core `UNETLoader` (`src/loaders/core_nodes.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `unet_name` | `STRING` | UNet checkpoint filename from `ComfyUI/models/unet`. |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `device` | `STRING` | Device that should serve the UNet after loading. |
+| `unet_name` | `COMBO` | Diffusion checkpoint filename from `models/diffusion_models` or `models/unet`. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `model` | `MODEL` | Loaded UNet model with low-precision LoRA flag set. |
+| `MODEL` | `MODEL` | Loaded `ModelPatcher` flagged for low-precision LoRA CPU storage. |

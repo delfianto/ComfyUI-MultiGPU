@@ -1,32 +1,20 @@
 # WanVideoEncodeMultiGPU
 
-`WanVideoEncodeMultiGPU` encodes single images into Wan latents using the selected device, mirroring WanVideo's image encoder while adding explicit device routing and tiled encode safeguards.
+Encodes video frames into Wan latents on `load_device`.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `vae` | `WANVAE` | VAE pair for encoding. |
-| `load_device` | `MULTIGPUDEVICE` | Device that will run the encode. |
-| `image` | `IMAGE` | Image tensor to convert to latents. |
-| `enable_vae_tiling` | `BOOLEAN` | Enables tiled encoding to lower VRAM usage. |
-| `tile_x` | `INT` | Tile width in pixels. |
-| `tile_y` | `INT` | Tile height in pixels. |
-| `tile_stride_x` | `INT` | Horizontal stride between tiles. |
-| `tile_stride_y` | `INT` | Vertical stride between tiles. |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `noise_aug_strength` | `FLOAT` | Adds noise before encoding for motion workflows. |
-| `latent_strength` | `FLOAT` | Scales encoded latents. |
-| `mask` | `MASK` | Optional mask to limit encoding region. |
+| `vae` | `WANVAE` | Wan VAE. |
+| `load_device` | `COMBO` | Execution device. |
+| `image` | `IMAGE` | Source frames. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `samples` | `LATENT` | Encoded Wan latent tensor. |
+| `samples` | `LATENT` | Encoded video latents. |

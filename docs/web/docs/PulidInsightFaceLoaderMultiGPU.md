@@ -1,23 +1,19 @@
 # PulidInsightFaceLoaderMultiGPU
 
-`PulidInsightFaceLoaderMultiGPU` boots the InsightFace detector needed by PuLID and pins it to the device you specify, ensuring face embeddings come from the best accelerator for your setup.
+Loads InsightFace `antelopev2` (`PuLID_ComfyUI`) while pinning `onnxruntime` `CUDAExecutionProvider` `device_id` and `FaceAnalysis.prepare(ctx_id)` to the chosen GPU or CPU.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `PuLID_ComfyUI` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `provider` | `STRING` | Execution backend (`CPU`, `CUDA`, `ROCM`, `CoreML`). |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `device` | `STRING` | Device assigned to the InsightFace runtime. |
+| `provider` | `COMBO` | ONNX execution backend (`CUDA`, `CPU`, `ROCM`, `CoreML`). |
+| `device` | `COMBO` | Target GPU (`cuda:0`, `cuda:1`) or `cpu`. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `faceanalysis` | `FACEANALYSIS` | Ready InsightFace analysis module. |
+| `FACEANALYSIS` | `FACEANALYSIS` | Device-pinned InsightFace analyzer. |

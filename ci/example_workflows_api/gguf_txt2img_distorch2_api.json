@@ -1,0 +1,107 @@
+{
+  "1": {
+    "class_type": "UnetLoaderGGUFDisTorch2MultiGPU",
+    "inputs": {
+      "unet_name": "qwen-image-2.1-q8_0.gguf",
+      "compute_device": "cuda:0",
+      "virtual_vram_gb": 4.0,
+      "donor_device": "cpu",
+      "expert_mode_allocations": "",
+      "eject_models": true,
+      "lora_mode": "auto"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoaderGGUFMultiGPU",
+    "inputs": {
+      "clip_name": "qwen3-vl-8b-q4_k_m.gguf",
+      "type": "qwen_image",
+      "device": "cpu"
+    }
+  },
+  "3": {
+    "class_type": "VAELoaderMultiGPU",
+    "inputs": {
+      "vae_name": "qwen-image-vae-bf16.safetensors",
+      "device": "cuda:0"
+    }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "2",
+        0
+      ],
+      "text": "watercolor botanical illustration on textured cotton paper"
+    }
+  },
+  "5": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "clip": [
+        "2",
+        0
+      ],
+      "text": "low contrast, blurry"
+    }
+  },
+  "6": {
+    "class_type": "EmptySD3LatentImage",
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    }
+  },
+  "7": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "positive": [
+        "4",
+        0
+      ],
+      "negative": [
+        "5",
+        0
+      ],
+      "latent_image": [
+        "6",
+        0
+      ],
+      "seed": 303,
+      "steps": 20,
+      "cfg": 4.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1.0
+    }
+  },
+  "8": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "7",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "9": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "8",
+        0
+      ],
+      "filename_prefix": "multigpu_gguf_distorch2"
+    }
+  }
+}

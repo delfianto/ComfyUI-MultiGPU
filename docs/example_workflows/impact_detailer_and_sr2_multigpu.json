@@ -1,0 +1,351 @@
+{
+  "last_node_id": 8,
+  "last_link_id": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        80,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "example.png"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "UltralyticsDetectorProviderMultiGPU",
+      "pos": [
+        80,
+        420
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "BBOX_DETECTOR",
+          "type": "BBOX_DETECTOR",
+          "slot_index": 0,
+          "links": []
+        },
+        {
+          "name": "SEGM_DETECTOR",
+          "type": "SEGM_DETECTOR",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UltralyticsDetectorProviderMultiGPU"
+      },
+      "widgets_values": [
+        "bbox/face_yolov8m.pt",
+        "cpu"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "SAMLoaderMultiGPU",
+      "pos": [
+        80,
+        760
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SAM_MODEL",
+          "type": "SAM_MODEL",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SAMLoaderMultiGPU"
+      },
+      "widgets_values": [
+        "sam_vit_b_01ec64.pth",
+        "AUTO",
+        "cpu"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "KandinskyImageSR2LoaderDisTorch2MultiGPU",
+      "pos": [
+        500,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KandinskyImageSR2LoaderDisTorch2MultiGPU"
+      },
+      "widgets_values": [
+        "kandinsky-imagesr-2.0-int8-convrot.safetensors",
+        "auto",
+        false,
+        false,
+        "cuda:0",
+        1.0,
+        "cpu",
+        "",
+        true,
+        "merged"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "VAEUtils_CustomVAELoaderMultiGPU",
+      "pos": [
+        500,
+        420
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "slot_index": 0,
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEUtils_CustomVAELoaderMultiGPU"
+      },
+      "widgets_values": [
+        "ae.safetensors",
+        false,
+        "auto",
+        "cuda:0"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "llama_cpp_model_loaderMultiGPU",
+      "pos": [
+        500,
+        760
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "llama_model",
+          "type": "LLAMACPPMODEL",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "llama_cpp_model_loaderMultiGPU"
+      },
+      "widgets_values": [
+        "qwen3-vl-8b-instruct-q4_k_m.gguf",
+        "None",
+        "None",
+        8192,
+        -1,
+        "cpu",
+        "auto",
+        "",
+        0
+      ]
+    },
+    {
+      "id": 7,
+      "type": "KandinskyImageSR2Upscale",
+      "pos": [
+        920,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 2
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            4
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KandinskyImageSR2Upscale"
+      },
+      "widgets_values": [
+        42,
+        4
+      ]
+    },
+    {
+      "id": 8,
+      "type": "SaveImage",
+      "pos": [
+        1340,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 4
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "multigpu_sr2_finish"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      4,
+      0,
+      7,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      5,
+      0,
+      7,
+      1,
+      "VAE"
+    ],
+    [
+      3,
+      1,
+      0,
+      7,
+      2,
+      "IMAGE"
+    ],
+    [
+      4,
+      7,
+      0,
+      8,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1.0,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

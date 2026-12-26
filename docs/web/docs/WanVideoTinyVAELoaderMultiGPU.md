@@ -1,26 +1,20 @@
 # WanVideoTinyVAELoaderMultiGPU
 
-`WanVideoTinyVAELoaderMultiGPU` loads lightweight Wan VAEs from the `vae_approx` folder, useful for preview drafts or efficiency workflows. The node mirrors ComfyUI's tiny VAE loader while exposing explicit device placement and optional parallel decoding.
+Loads a `WanVideoWrapper` Tiny AutoEncoder (`TAEW`) paired with a `load_device` handle.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | `STRING` | Tiny VAE filename from `ComfyUI/models/vae_approx`. |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `load_device` | `STRING` | MultiGPU device to host the VAE. |
-| `precision` | `STRING` | Weight precision (`fp16`, `fp32`, `bf16`). |
-| `parallel` | `BOOLEAN` | Enable parallel encode/decode for extra speed (uses more VRAM). |
+| `model_name` | `COMBO` | Tiny VAE filename. |
+| `load_device` | `COMBO` | Target device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `vae` | `WANVAE` | Loaded lightweight VAE. |
-| `load_device` | `MULTIGPUDEVICE` | Device string to pass into Wan encode/decode nodes. |
+| `vae` | `WANVAE` | Loaded Tiny Wan VAE. |
+| `load_device` | `MULTIGPUDEVICE` | Selected device. |

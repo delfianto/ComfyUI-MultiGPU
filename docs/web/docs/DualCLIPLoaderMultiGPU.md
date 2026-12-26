@@ -1,20 +1,21 @@
 # DualCLIPLoaderMultiGPU
 
-The `DualCLIPLoaderMultiGPU` node is used to load dual CLIP text encoder models with device selection capability, enabling users to specify which GPU or device should be used for model execution.
+Loads paired text encoders (e.g. CLIP-L + T5-XXL or CLIP-L +CLIP-G) with unified device placement.
 
-This node automatically detects models located in the `ComfyUI/models/clip` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `DualCLIPLoader`
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `clip_name1` | `STRING` | The name of the first CLIP model to load. |
-| `clip_name2` | `STRING` | The name of the second CLIP model to load. |
-| `type` | `STRING` | The type of CLIP model configuration for dual loading. |
-| `device` | `STRING` | Target device for text encoder compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
+| `clip_name1` | `COMBO` | First encoder filename. |
+| `clip_name2` | `COMBO` | Second encoder filename. |
+| `type` | `COMBO` | Dual-encoder architecture type. |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `CLIP` | `CLIP` | The loaded dual CLIP text encoder models. |
+| `CLIP` | `CLIP` | Routed dual `CLIP` encoder. |

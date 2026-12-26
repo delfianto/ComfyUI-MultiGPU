@@ -1,0 +1,49 @@
+{
+  "1": {
+    "class_type": "UNETLoaderDisTorch2MultiGPU",
+    "inputs": {
+      "unet_name": "ltx-2.5-22b-distilled-int8-convrot.safetensors",
+      "weight_dtype": "default",
+      "compute_device": "cuda:0",
+      "virtual_vram_gb": 8.0,
+      "donor_device": "cpu",
+      "expert_mode_allocations": "",
+      "eject_models": false,
+      "lora_mode": "auto"
+    }
+  },
+  "2": {
+    "class_type": "LTXAVTextEncoderLoaderDisTorch2MultiGPU",
+    "inputs": {
+      "text_encoder": "gemma4-12b-ltx-2.5-int8-convrot.safetensors",
+      "ckpt_name": "ltx-2.5-22b-distilled-int8-convrot.safetensors",
+      "device": "cuda:0",
+      "virtual_vram_gb": 6.0,
+      "donor_device": "cpu",
+      "expert_mode_allocations": "",
+      "eject_models": false,
+      "lora_mode": "auto"
+    }
+  },
+  "3": {
+    "class_type": "VAELoaderMultiGPU",
+    "inputs": {
+      "vae_name": "ltx-2.5-video-vae-bf16.safetensors",
+      "device": "cuda:0"
+    }
+  },
+  "4": {
+    "class_type": "LTXVAudioVAELoaderMultiGPU",
+    "inputs": {
+      "ckpt_name": "ltx-2.5-audio-vae-bf16.safetensors",
+      "device": "cpu"
+    }
+  },
+  "5": {
+    "class_type": "LatentUpscaleModelLoaderMultiGPU",
+    "inputs": {
+      "model_name": "ltx-2.5-latent-spatial-upscaler-x2-bf16.safetensors",
+      "device": "cuda:0"
+    }
+  }
+}

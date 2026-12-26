@@ -1,25 +1,21 @@
 # LoadWanVideoClipTextEncoderMultiGPU
 
-`LoadWanVideoClipTextEncoderMultiGPU` loads WanVideo CLIP vision/text encoders on the device you specify, making it easy to keep encoders off your primary compute GPU when memory is tight.
+Loads the CLIP Vision / text encoder for `WanVideoWrapper` paired with `load_device`.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | `STRING` | CLIP vision or text encoder model from `ComfyUI/models/clip_vision` or `ComfyUI/models/text_encoders`. |
-| `precision` | `STRING` | Weight precision for the model (`fp16`, `fp32`, or `bf16`). |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `device` | `STRING` | Target MultiGPU device to host the encoder. |
+| `model_name` | `COMBO` | Encoder filename. |
+| `precision` | `COMBO` | Precision. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `wan_clip_vision` | `CLIP_VISION` | Loaded CLIP vision/text module ready for image conditioning. |
-| `load_device` | `MULTIGPUDEVICE` | Device that now owns the encoder; feed into `WanVideoClipVisionEncode`. |
+| `wan_clip_vision` | `CLIP_VISION` | Loaded encoder. |
+| `load_device` | `MULTIGPUDEVICE` | Selected device. |

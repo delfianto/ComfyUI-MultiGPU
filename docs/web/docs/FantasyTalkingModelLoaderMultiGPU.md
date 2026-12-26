@@ -1,19 +1,20 @@
 # FantasyTalkingModelLoaderMultiGPU
 
-`FantasyTalkingModelLoaderMultiGPU` loads FantasyTalking diffusion models with explicit device control, making it easier to keep speech animation workloads off your primary compute GPU.
+Loads FantasyTalking audio-driven portrait weights onto `device`.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model` | `STRING` | FantasyTalking model from `ComfyUI/models/diffusion_models`. |
-| `base_precision` | `STRING` | Precision for the weights (`fp32`, `bf16`, `fp16`). |
-| `device` | `STRING` | MultiGPU device that should host the model. |
+| `model` | `COMBO` | FantasyTalking checkpoint. |
+| `base_precision` | `COMBO` | Precision. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `model` | `FANTASYTALKINGMODEL` | Loaded FantasyTalking model bundle. |
+| `model` | `FANTASYTALKINGMODEL` | Loaded FantasyTalking model. |

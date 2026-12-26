@@ -1,26 +1,21 @@
 # LoadWanVideoT5TextEncoderMultiGPU
 
-`LoadWanVideoT5TextEncoderMultiGPU` loads WanVideo T5 text encoders while letting you choose the MultiGPU device used for embedding work. The node returns both the encoder handle and the device string so downstream text nodes inherit placement automatically.
+Loads the UMT5 text encoder for `WanVideoWrapper` paired with a `load_device` handle.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | `STRING` | T5 model from `ComfyUI/models/text_encoders`. |
-| `precision` | `STRING` | Base precision for the encoder (`fp32` or `bf16`). |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `device` | `STRING` | MultiGPU device (defaults to secondary GPU when available). |
-| `quantization` | `STRING` | Enable FP8 quantisation (`fp8_e4m3fn`) when supported. |
+| `model_name` | `COMBO` | UMT5 checkpoint filename. |
+| `precision` | `COMBO` | Encoder precision. |
+| `device` | `COMBO` | Target encoder device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `wan_t5_model` | `WANTEXTENCODER` | Loaded Wan T5 encoder bundle. |
-| `load_device` | `MULTIGPUDEVICE` | Device string to reuse with `WanVideoTextEncode*` nodes. |
+| `wan_t5_model` | `WANTEXTENCODER` | Loaded UMT5 encoder. |
+| `load_device` | `MULTIGPUDEVICE` | Selected device. |

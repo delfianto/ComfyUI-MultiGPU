@@ -1,18 +1,21 @@
 # DiffusersLoaderMultiGPU
 
-The `DiffusersLoaderMultiGPU` node is used to load Diffusers models (HuggingFace Hub repositories) with device selection capability, enabling users to specify which GPU or device should be used for model execution.
+Loads local HuggingFace Diffusers directory checkpoints (`models/diffusers`).
 
-This node loads models directly from HuggingFace model repositories by specifying the repository ID (e.g., "stabilityai/stable-diffusion-xl-base-1.0").
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `DiffusersLoader`
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model_path` | `STRING` | The HuggingFace repository ID or local path of the diffusers model to load (e.g., 'stabilityai/stable-diffusion-xl-base-1.0'). |
-| `device` | `STRING` | Target device for compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
+| `model_path` | `COMBO` | Diffusers folder path. |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `MODEL` | `MODEL` | The loaded diffusers model. |
+| `MODEL` | `MODEL` | Diffusion model. |
+| `CLIP` | `CLIP` | Text encoder. |
+| `VAE` | `VAE` | VAE. |

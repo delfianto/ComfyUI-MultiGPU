@@ -26,12 +26,19 @@ class KandinskyImageSR2Loader:
 
     def load_model(self, *args, **kwargs):
         provider = self._provider()
-        execute_norm = getattr(provider, "EXECUTE_NORMALIZED", None)
+        execute_norm = (
+            getattr(provider, "EXECUTE_NORMALIZED", None) if isinstance(provider, type) else None
+        )
         if callable(execute_norm):
             out = execute_norm(*args, **kwargs)
             out_args = getattr(out, "args", None)
             return tuple(out_args) if out_args is not None else out
-        fn = getattr(provider(), getattr(provider, "FUNCTION", "load_model"))
+        fn_name = (
+            getattr(provider, "FUNCTION", "load_model")
+            if isinstance(provider, type)
+            else "load_model"
+        )
+        fn = getattr(provider(), fn_name)
         return fn(*args, **kwargs)
 
 

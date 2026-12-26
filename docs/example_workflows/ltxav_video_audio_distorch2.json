@@ -1,0 +1,186 @@
+{
+  "last_node_id": 5,
+  "last_link_id": 0,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoaderDisTorch2MultiGPU",
+      "pos": [
+        80,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoaderDisTorch2MultiGPU"
+      },
+      "widgets_values": [
+        "ltx-2.5-22b-distilled-int8-convrot.safetensors",
+        "default",
+        "cuda:0",
+        8.0,
+        "cpu",
+        "",
+        false,
+        "auto"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "LTXAVTextEncoderLoaderDisTorch2MultiGPU",
+      "pos": [
+        80,
+        420
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LTXAVTextEncoderLoaderDisTorch2MultiGPU"
+      },
+      "widgets_values": [
+        "gemma4-12b-ltx-2.5-int8-convrot.safetensors",
+        "ltx-2.5-22b-distilled-int8-convrot.safetensors",
+        "cuda:0",
+        6.0,
+        "cpu",
+        "",
+        false,
+        "auto"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "VAELoaderMultiGPU",
+      "pos": [
+        500,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoaderMultiGPU"
+      },
+      "widgets_values": [
+        "ltx-2.5-video-vae-bf16.safetensors",
+        "cuda:0"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "LTXVAudioVAELoaderMultiGPU",
+      "pos": [
+        500,
+        420
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LTXVAudioVAELoaderMultiGPU"
+      },
+      "widgets_values": [
+        "ltx-2.5-audio-vae-bf16.safetensors",
+        "cpu"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "LatentUpscaleModelLoaderMultiGPU",
+      "pos": [
+        920,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "LATENT_UPSCALE_MODEL",
+          "type": "LATENT_UPSCALE_MODEL",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LatentUpscaleModelLoaderMultiGPU"
+      },
+      "widgets_values": [
+        "ltx-2.5-latent-spatial-upscaler-x2-bf16.safetensors",
+        "cuda:0"
+      ]
+    }
+  ],
+  "links": [],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1.0,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

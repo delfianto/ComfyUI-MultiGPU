@@ -1,15 +1,21 @@
 # CheckpointLoaderNF4MultiGPU
 
-`CheckpointLoaderNF4MultiGPU` wraps the NF4 checkpoint loader from `ComfyUI_bitsandbytes_NF4` so you can pick the execution device when working with 4-bit Quantised diffusion checkpoints.
+Loads bitsandbytes NF4 checkpoints with MultiGPU `device` routing.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `ComfyUI_bitsandbytes_NF4` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-All base parameters from `CheckpointLoaderNF4` are retained. The MultiGPU wrapper adds one optional field:
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `device` | `STRING` | Device that should own the loaded NF4 checkpoint (GPU id or `cpu`). |
+| `ckpt_name` | `COMBO` | NF4 checkpoint filename. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-Outputs are identical to the upstream NF4 loader (UNet/CLIP/VAE tuple). The only behavioural change is the explicit device placement. |
+| Output | Type | Description |
+| --- | --- | --- |
+| `MODEL` | `MODEL` | NF4 model. |
+| `CLIP` | `CLIP` | CLIP encoder. |
+| `VAE` | `VAE` | VAE. |

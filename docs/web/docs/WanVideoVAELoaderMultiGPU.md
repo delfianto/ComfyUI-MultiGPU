@@ -1,26 +1,20 @@
 # WanVideoVAELoaderMultiGPU
 
-`WanVideoVAELoaderMultiGPU` loads WanVideo VAEs on the device you choose, returning both the VAE handle and the selected device so downstream encode/decode nodes run on the correct hardware.
+Loads a `WanVideoWrapper` 3D VAE paired with a `load_device` handle.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model_name` | `STRING` | VAE model from `ComfyUI/models/vae`. |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `load_device` | `STRING` | Destination MultiGPU device. |
-| `precision` | `STRING` | VAE precision (`fp16`, `fp32`, or `bf16`). |
-| `compile_args` | `WANCOMPILEARGS` | Optional torch compile parameters. |
+| `model_name` | `COMBO` | Wan VAE filename. |
+| `load_device` | `COMBO` | Target device for VAE encode/decode. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `vae` | `WANVAE` | Loaded Wan VAE model. |
-| `load_device` | `MULTIGPUDEVICE` | Device string to feed into encode/decode nodes. |
+| `vae` | `WANVAE` | Loaded Wan VAE. |
+| `load_device` | `MULTIGPUDEVICE` | Selected VAE device. |

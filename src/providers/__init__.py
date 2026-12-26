@@ -3,8 +3,11 @@
 import logging
 from typing import Any
 
+from .ausboss import load_ausboss_nodes
 from .gguf import load_gguf_nodes
+from .impact import load_impact_pack_nodes, load_impact_subpack_nodes
 from .kandinsky_sr2 import load_kandinsky_sr2_nodes
+from .kjnodes import load_kjnodes_nodes
 from .llama_cpp import load_llama_cpp_nodes
 from .optional_packs import (
     load_florence_nodes,
@@ -16,6 +19,7 @@ from .optional_packs import (
 )
 from .registry import check_module_exists as check_module_exists
 from .registry import register_and_count as register_and_count
+from .vae_utils import load_vae_utils_nodes
 from .wanvideo import load_wanvideo_nodes
 
 logger: Any = logging.getLogger("MultiGPU")
@@ -48,6 +52,11 @@ def register_optional_providers(target_mappings: dict[str, Any]) -> list[dict[st
             ["ComfyUI-llama-cpp_vllm", "comfyui-llama-cpp_vllm", "ComfyUI-llama-cpp-vllm"],
             load_llama_cpp_nodes,
         ),
+        (["ComfyUI-Impact-Pack", "comfyui-impact-pack"], load_impact_pack_nodes),
+        (["ComfyUI-Impact-Subpack", "comfyui-impact-subpack"], load_impact_subpack_nodes),
+        (["ComfyUI-VAE-Utils", "comfyui-vae-utils"], load_vae_utils_nodes),
+        (["ComfyUI-KJNodes", "comfyui-kjnodes"], load_kjnodes_nodes),
+        (["ausboss-nodes", "comfyui-ausboss-nodes"], load_ausboss_nodes),
     )
 
     for module_names, loader in specs:

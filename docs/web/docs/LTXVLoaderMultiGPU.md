@@ -1,15 +1,21 @@
 # LTXVLoaderMultiGPU
 
-`LTXVLoaderMultiGPU` wraps `ComfyUI-LTXVideo`'s checkpoint loader so you can push LTX Video models to any GPU (or CPU) in your system without editing the base node.
+Legacy `ComfyUI-LTXVideo` unified checkpoint loader with `device` selection. Prefer native ComfyUI 0.50 `UNETLoaderDisTorch2MultiGPU` + `LTXAVTextEncoderLoaderMultiGPU` for LTX-2 / 2.5.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `ComfyUI-LTXVideo` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-Every input from the upstream `LTXVLoader` node is preserved. The MultiGPU version adds a single optional selector:
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `device` | `STRING` | MultiGPU device that should host the loaded LTX Video checkpoint. |
+| `ckpt_name` | `COMBO` | LTXV checkpoint. |
+| `dtype` | `COMBO` | `bfloat16` or `float32`. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-Outputs are identical to the original LTX Video loader. The loader simply ensures the returned model already resides on the selected device.
+| Output | Type | Description |
+| --- | --- | --- |
+| `model` | `MODEL` | LTXV model. |
+| `vae` | `VAE` | LTXV VAE. |

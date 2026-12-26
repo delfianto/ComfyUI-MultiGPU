@@ -1,28 +1,23 @@
 # WanVideoUni3C_ControlnetLoaderMultiGPU
 
-`WanVideoUni3C_ControlnetLoaderMultiGPU` loads Uni3C ControlNets for WanVideo, exposing device, attention, and compile options so you can balance performance and VRAM across multiple GPUs.
+Loads a `WanVideoWrapper` Uni3C 3D ControlNet onto `device`.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model` | `STRING` | Uni3C ControlNet from `ComfyUI/models/controlnet`. |
-| `base_precision` | `STRING` | Weight precision (`fp32`, `bf16`, `fp16`). |
-| `load_device` | `STRING` | Wan loader slot (`main_device` or `offload_device`). |
-| `device` | `STRING` | MultiGPU device that will host the ControlNet. |
-| `quantization` | `STRING` | FP8 mode (`disabled`, `fp8_e4m3fn`, `fp8_e5m2`). |
-| `attention_mode` | `STRING` | Attention kernel (`sdpa` or `sageattn`). |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `compile_args` | `WANCOMPILEARGS` | Torch compile configuration for the ControlNet. |
+| `model` | `COMBO` | Uni3C checkpoint. |
+| `base_precision` | `COMBO` | Precision. |
+| `quantization` | `COMBO` | Quantization. |
+| `load_device` | `COMBO` | Provider slot. |
+| `device` | `COMBO` | Target MultiGPU device. |
+| `attention_mode` | `COMBO` | Attention backend. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `controlnet` | `WANVIDEOCONTROLNET` | Loaded Uni3C ControlNet ready for Wan samplers. |
+| `controlnet` | `WANVIDEOCONTROLNET` | Loaded Uni3C ControlNet. |

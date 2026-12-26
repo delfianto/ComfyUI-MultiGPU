@@ -1,18 +1,20 @@
 # UNETLoaderMultiGPU
 
-The `UNETLoaderMultiGPU` node is used to load diffusion model UNet components with device selection capability, enabling users to specify which GPU or device should be used for model execution.
+Loads standalone diffusion models (`models/diffusion_models`) including FP16, BF16, FP8, and INT4/INT8 ConvRot safetensors.
 
-This node automatically detects models located in the `ComfyUI/models/unet` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `UNETLoader`
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `unet_name` | `STRING` | The name of the UNet model to load. |
-| `device` | `STRING` | Target device for compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
+| `unet_name` | `COMBO` | Diffusion model filename. |
+| `weight_dtype` | `COMBO` | Weight precision policy (`default`, `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`). |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `MODEL` | `MODEL` | The loaded UNet diffusion model. |
+| `MODEL` | `MODEL` | Routed diffusion `ModelPatcher`. |

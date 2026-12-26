@@ -1,24 +1,23 @@
 # CheckpointLoaderAdvancedMultiGPU
 
-The `CheckpointLoaderAdvancedMultiGPU` node is used to load checkpoint models (complete diffusion models containing UNet, CLIP, and VAE components) with granular device control, allowing individual placement of each model component on different GPUs or devices.
+Loads a unified checkpoint through `comfy.sd.load_checkpoint_guess_config` while placing `MODEL`, `CLIP`, and `VAE` onto independent target devices.
 
-This node automatically detects models located in the `ComfyUI/models/checkpoints` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
-
-ComfyUI performs model detection, precision selection and loading. Different VAE placement or separate model and CLIP loading policies can require a second component-only pass.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `comfy.sd` (`src/loaders/checkpoints.py`)
 
 ## Inputs
 
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `ckpt_name` | `STRING` | The name of the checkpoint model to load. |
-| `unet_device` | `STRING` | Target device for the UNet diffusion model component (e.g., 'cuda:0', 'cuda:1', 'cpu'). |
-| `clip_device` | `STRING` | Target device for the CLIP text encoder component (e.g., 'cuda:0', 'cuda:1', 'cpu'). |
-| `vae_device` | `STRING` | Target device for the VAE decoder/encoder component (e.g., 'cuda:0', 'cuda:1', 'cpu'). |
+| `ckpt_name` | `COMBO` | Checkpoint filename from `models/checkpoints`. |
+| `unet_device` | `COMBO` | Target device for the diffusion `MODEL`. |
+| `clip_device` | `COMBO` | Target device for the `CLIP` text encoder. |
+| `vae_device` | `COMBO` | Target device for the `VAE` encoder/decoder. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `MODEL` | `MODEL` | The loaded UNet diffusion model. |
-| `CLIP` | `CLIP` | The loaded CLIP text encoder model. |
-| `VAE` | `VAE` | The loaded VAE decoder/encoder model. |
+| `MODEL` | `MODEL` | Diffusion `ModelPatcher` routed to `unet_device`. |
+| `CLIP` | `CLIP` | Text encoder routed to `clip_device`. |
+| `VAE` | `VAE` | Autoencoder routed to `vae_device`. |

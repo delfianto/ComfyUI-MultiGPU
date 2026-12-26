@@ -1,0 +1,497 @@
+{
+  "last_node_id": 8,
+  "last_link_id": 12,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "WanVideoBlockSwapMultiGPU",
+      "pos": [
+        80,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "block_swap_args",
+          "type": "BLOCKSWAPARGS",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoBlockSwapMultiGPU"
+      },
+      "widgets_values": [
+        20,
+        false,
+        false,
+        "cpu"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "WanVideoModelLoaderMultiGPU",
+      "pos": [
+        80,
+        420
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "block_swap_args",
+          "type": "BLOCKSWAPARGS",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "WANVIDEOMODEL",
+          "slot_index": 0,
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "compute_device",
+          "type": "MULTIGPUDEVICE",
+          "slot_index": 1,
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoModelLoaderMultiGPU"
+      },
+      "widgets_values": [
+        "wan2.2_t2v_14B_fp8.safetensors",
+        "bf16",
+        "fp8_e4m3fn",
+        "offload_device",
+        "cuda:0"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "LoadWanVideoT5TextEncoderMultiGPU",
+      "pos": [
+        80,
+        760
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "wan_t5_model",
+          "type": "WANTEXTENCODER",
+          "slot_index": 0,
+          "links": [
+            2
+          ]
+        },
+        {
+          "name": "load_device",
+          "type": "MULTIGPUDEVICE",
+          "slot_index": 1,
+          "links": [
+            3
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadWanVideoT5TextEncoderMultiGPU"
+      },
+      "widgets_values": [
+        "umt5-xxl-enc-bf16.safetensors",
+        "bf16",
+        "cpu",
+        "disabled"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "WanVideoTextEncodeMultiGPU",
+      "pos": [
+        500,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "t5",
+          "type": "WANTEXTENCODER",
+          "link": 2
+        },
+        {
+          "name": "load_device",
+          "type": "MULTIGPUDEVICE",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "text_embeds",
+          "type": "WANVIDEOTEXTEMBEDS",
+          "slot_index": 0,
+          "links": [
+            9
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoTextEncodeMultiGPU"
+      },
+      "widgets_values": [
+        "aerial tracking shot over misty pine mountains at sunrise",
+        "flicker, blur, distortion",
+        true
+      ]
+    },
+    {
+      "id": 5,
+      "type": "WanVideoVAELoaderMultiGPU",
+      "pos": [
+        500,
+        420
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "vae",
+          "type": "WANVAE",
+          "slot_index": 0,
+          "links": [
+            4,
+            10
+          ]
+        },
+        {
+          "name": "load_device",
+          "type": "MULTIGPUDEVICE",
+          "slot_index": 1,
+          "links": [
+            5,
+            11
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoVAELoaderMultiGPU"
+      },
+      "widgets_values": [
+        "wan_2.1_vae.safetensors",
+        "cuda:0",
+        "bf16"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "WanVideoImageToVideoEncodeMultiGPU",
+      "pos": [
+        500,
+        760
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae",
+          "type": "WANVAE",
+          "link": 4
+        },
+        {
+          "name": "load_device",
+          "type": "MULTIGPUDEVICE",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "image_embeds",
+          "type": "WANVIDIMAGE_EMBEDS",
+          "slot_index": 0,
+          "links": [
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoImageToVideoEncodeMultiGPU"
+      },
+      "widgets_values": [
+        832,
+        480,
+        49,
+        0.0,
+        1.0,
+        1.0,
+        true
+      ]
+    },
+    {
+      "id": 7,
+      "type": "WanVideoSamplerMultiGPU",
+      "pos": [
+        920,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "WANVIDEOMODEL",
+          "link": 6
+        },
+        {
+          "name": "compute_device",
+          "type": "MULTIGPUDEVICE",
+          "link": 7
+        },
+        {
+          "name": "image_embeds",
+          "type": "WANVIDIMAGE_EMBEDS",
+          "link": 8
+        },
+        {
+          "name": "text_embeds",
+          "type": "WANVIDEOTEXTEMBEDS",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "slot_index": 0,
+          "links": [
+            12
+          ]
+        },
+        {
+          "name": "denoised_samples",
+          "type": "LATENT",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoSamplerMultiGPU"
+      },
+      "widgets_values": [
+        20,
+        6.0,
+        5.0,
+        42,
+        true,
+        "unipc",
+        0
+      ]
+    },
+    {
+      "id": 8,
+      "type": "WanVideoDecodeMultiGPU",
+      "pos": [
+        1340,
+        80
+      ],
+      "size": [
+        360,
+        240
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae",
+          "type": "WANVAE",
+          "link": 10
+        },
+        {
+          "name": "load_device",
+          "type": "MULTIGPUDEVICE",
+          "link": 11
+        },
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "WanVideoDecodeMultiGPU"
+      },
+      "widgets_values": [
+        false,
+        272,
+        272,
+        144,
+        128
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "BLOCKSWAPARGS"
+    ],
+    [
+      2,
+      3,
+      0,
+      4,
+      0,
+      "WANTEXTENCODER"
+    ],
+    [
+      3,
+      3,
+      1,
+      4,
+      1,
+      "MULTIGPUDEVICE"
+    ],
+    [
+      4,
+      5,
+      0,
+      6,
+      0,
+      "WANVAE"
+    ],
+    [
+      5,
+      5,
+      1,
+      6,
+      1,
+      "MULTIGPUDEVICE"
+    ],
+    [
+      6,
+      2,
+      0,
+      7,
+      0,
+      "WANVIDEOMODEL"
+    ],
+    [
+      7,
+      2,
+      1,
+      7,
+      1,
+      "MULTIGPUDEVICE"
+    ],
+    [
+      8,
+      6,
+      0,
+      7,
+      2,
+      "WANVIDIMAGE_EMBEDS"
+    ],
+    [
+      9,
+      4,
+      0,
+      7,
+      3,
+      "WANVIDEOTEXTEMBEDS"
+    ],
+    [
+      10,
+      5,
+      0,
+      8,
+      0,
+      "WANVAE"
+    ],
+    [
+      11,
+      5,
+      1,
+      8,
+      1,
+      "MULTIGPUDEVICE"
+    ],
+    [
+      12,
+      7,
+      0,
+      8,
+      2,
+      "LATENT"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1.0,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

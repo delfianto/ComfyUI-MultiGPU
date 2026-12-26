@@ -1,5 +1,22 @@
 # unCLIPCheckpointLoaderMultiGPU
 
-Select a checkpoint with `ckpt_name`. Choose the compute device with `device`.
+Loads unCLIP checkpoints returning `(MODEL, CLIP, VAE, CLIP_VISION)`.
 
-The native loader returns MODEL, CLIP, VAE, CLIP_VISION in that order. A checkpoint without embedded vision weights returns an empty CLIP_VISION output.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI core `unCLIPCheckpointLoader`
+
+## Inputs
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `ckpt_name` | `COMBO` | unCLIP checkpoint filename. |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
+
+## Outputs
+
+| Output | Type | Description |
+| --- | --- | --- |
+| `MODEL` | `MODEL` | Diffusion model. |
+| `CLIP` | `CLIP` | Text encoder. |
+| `VAE` | `VAE` | VAE. |
+| `CLIP_VISION` | `CLIP_VISION` | Vision encoder. |

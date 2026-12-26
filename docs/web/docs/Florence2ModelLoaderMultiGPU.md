@@ -1,16 +1,22 @@
 # Florence2ModelLoaderMultiGPU
 
-`Florence2ModelLoaderMultiGPU` wraps the Florence2 model loader so you can decide which device handles model inference and which device receives Wan/Comfy offloads. Use it exactly like the original node from `ComfyUI-Florence2`; all native inputs remain available.
+Loads local `Florence-2` vision-language models (`models/LLM`) onto `device` with explicit `offload_device` selection.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `ComfyUI-Florence2` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-All parameters from `Florence2ModelLoader` are still supported. The MultiGPU variant adds the following optional fields:
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `device` | `STRING` | MultiGPU device used for runtime compute (`cuda:0`, `cuda:1`, `cpu`, etc.). |
-| `offload_device` | `STRING` | Device that receives automatic model offloads (defaults to `cpu`). |
+| `model` | `COMBO` | Local Florence-2 directory. |
+| `precision` | `COMBO` | `fp16`, `bf16`, or `fp32`. |
+| `attention` | `COMBO` | Attention backend. |
+| `device` | `COMBO` | Execution device. |
+| `offload_device` | `COMBO` | Idle offload device (default `cpu`). |
 
 ## Outputs
 
-The outputs are identical to the upstream Florence2 loader (model tuple, additional metadata). Use them interchangeably in existing workflows; only the device placement behaviour changes.
+| Output | Type | Description |
+| --- | --- | --- |
+| `florence2_model` | `FL2MODEL` | Placed Florence-2 pipeline dict. |

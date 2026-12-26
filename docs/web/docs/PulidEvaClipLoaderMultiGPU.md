@@ -1,17 +1,18 @@
 # PulidEvaClipLoaderMultiGPU
 
-`PulidEvaClipLoaderMultiGPU` prepares the EVA CLIP text encoder required by PuLID and keeps it on the device you nominate for downstream conditioning.
+Loads PuLID EVA-CLIP vision weights onto `device`.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `PuLID_ComfyUI` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-### Optional
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `device` | `STRING` | Device selected for the EVA CLIP encoder. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `eva_clip` | `EVA_CLIP` | Loaded EVA CLIP encoder instance. |
+| `EVA_CLIP` | `EVA_CLIP` | Placed EVA-CLIP encoder. |

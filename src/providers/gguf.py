@@ -1,4 +1,7 @@
-"""ComfyUI-GGUF and ComfyUI-GGUF-Loader adapters."""
+"""ComfyUI-GGUF and ComfyUI-GGUF-Loader adapters with dynamic schema delegation."""
+
+import inspect
+from typing import Any
 
 import folder_paths
 import nodes
@@ -16,58 +19,90 @@ from ..loaders.factories import (
 )
 
 
+def _delegate_inputs(provider_name: str, fallback) -> dict[str, Any]:
+    provider = nodes.NODE_CLASS_MAPPINGS.get(provider_name)
+    if provider is not None and callable(getattr(provider, "INPUT_TYPES", None)):
+        return provider.INPUT_TYPES()
+    return fallback()
+
+
+def _forward_call(fn, args, kwargs):
+    """Strip synthetic device='default' when the upstream GGUF method lacks a device arg."""
+    if "device" in kwargs:
+        try:
+            params = inspect.signature(fn).parameters
+            accepts_device = "device" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_device = True
+        if not accepts_device:
+            kwargs = {k: v for k, v in kwargs.items() if k != "device"}
+    return fn(*args, **kwargs)
+
+
 class UnetLoaderGGUF:
+    _PROVIDER_NAME = "UnetLoaderGGUF"
+
     @classmethod
     def INPUT_TYPES(node_cls):
-        unet_names = list(folder_paths.get_filename_list("unet_gguf"))
-        return {
-            "required": {
-                "unet_name": (unet_names,),
-            }
-        }
+        return _delegate_inputs(
+            node_cls._PROVIDER_NAME,
+            lambda: {
+                "required": {"unet_name": (list(folder_paths.get_filename_list("unet_gguf")),)}
+            },
+        )
 
     RETURN_TYPES = ("MODEL",)
     FUNCTION = "load_unet"
     CATEGORY = "bootleg"
     TITLE = "Unet Loader (GGUF)"
 
-    def load_unet(self, unet_name, dequant_dtype=None, patch_dtype=None, patch_on_device=None):
-        original_loader = nodes.NODE_CLASS_MAPPINGS["UnetLoaderGGUF"]()
-        return original_loader.load_unet(unet_name, dequant_dtype, patch_dtype, patch_on_device)
+    def load_unet(self, *args, **kwargs):
+        original_loader = nodes.NODE_CLASS_MAPPINGS[self._PROVIDER_NAME]()
+        return _forward_call(original_loader.load_unet, args, kwargs)
 
 
 class UnetLoaderGGUFAdvanced(UnetLoaderGGUF):
+    _PROVIDER_NAME = "UnetLoaderGGUFAdvanced"
+
     @classmethod
     def INPUT_TYPES(node_cls):
-        unet_names = list(folder_paths.get_filename_list("unet_gguf"))
-        return {
-            "required": {
-                "unet_name": (unet_names,),
-                "dequant_dtype": (
-                    ["default", "target", "float16", "bfloat16", "float32"],
-                    {"default": "default"},
-                ),
-                "patch_dtype": (
-                    ["default", "target", "float16", "bfloat16", "float32"],
-                    {"default": "default"},
-                ),
-                "patch_on_device": ("BOOLEAN", {"default": False}),
-            }
-        }
+        return _delegate_inputs(
+            node_cls._PROVIDER_NAME,
+            lambda: {
+                "required": {
+                    "unet_name": (list(folder_paths.get_filename_list("unet_gguf")),),
+                    "dequant_dtype": (
+                        ["default", "target", "float32", "float16", "bfloat16"],
+                        {"default": "default"},
+                    ),
+                    "patch_dtype": (
+                        ["default", "target", "float32", "float16", "bfloat16"],
+                        {"default": "default"},
+                    ),
+                    "patch_on_device": ("BOOLEAN", {"default": False}),
+                }
+            },
+        )
 
     TITLE = "Unet Loader (GGUF/Advanced)"
 
 
 class CLIPLoaderGGUF:
+    _PROVIDER_NAME = "CLIPLoaderGGUF"
+
     @classmethod
     def INPUT_TYPES(node_cls):
-        base = nodes.CLIPLoader.INPUT_TYPES()
-        return {
-            "required": {
-                "clip_name": (node_cls.get_filename_list(),),
-                "type": base["required"]["type"],
-            }
-        }
+        return _delegate_inputs(
+            node_cls._PROVIDER_NAME,
+            lambda: {
+                "required": {
+                    "clip_name": (node_cls.get_filename_list(),),
+                    "type": nodes.CLIPLoader.INPUT_TYPES()["required"]["type"],
+                }
+            },
+        )
 
     RETURN_TYPES = ("CLIP",)
     FUNCTION = "load_clip"
@@ -82,79 +117,85 @@ class CLIPLoaderGGUF:
         return sorted(files)
 
     def load_data(self, ckpt_paths):
-        original_loader = nodes.NODE_CLASS_MAPPINGS["CLIPLoaderGGUF"]()
+        original_loader = nodes.NODE_CLASS_MAPPINGS[self._PROVIDER_NAME]()
         return original_loader.load_data(ckpt_paths)
 
     def load_patcher(self, clip_paths, clip_type, clip_data):
-        original_loader = nodes.NODE_CLASS_MAPPINGS["CLIPLoaderGGUF"]()
+        original_loader = nodes.NODE_CLASS_MAPPINGS[self._PROVIDER_NAME]()
         return original_loader.load_patcher(clip_paths, clip_type, clip_data)
 
-    def load_clip(self, clip_name, type="stable_diffusion", device=None):
-        _ = device
-        original_loader = nodes.NODE_CLASS_MAPPINGS["CLIPLoaderGGUF"]()
-        return original_loader.load_clip(clip_name, type)
+    def load_clip(self, *args, **kwargs):
+        original_loader = nodes.NODE_CLASS_MAPPINGS[self._PROVIDER_NAME]()
+        return _forward_call(original_loader.load_clip, args, kwargs)
 
 
 class DualCLIPLoaderGGUF(CLIPLoaderGGUF):
+    _PROVIDER_NAME = "DualCLIPLoaderGGUF"
+
     @classmethod
     def INPUT_TYPES(node_cls):
-        base = nodes.DualCLIPLoader.INPUT_TYPES()
-        file_options = (node_cls.get_filename_list(),)
-        return {
-            "required": {
-                "clip_name1": file_options,
-                "clip_name2": file_options,
-                "type": base["required"]["type"],
+        def _fallback():
+            file_options = (node_cls.get_filename_list(),)
+            return {
+                "required": {
+                    "clip_name1": file_options,
+                    "clip_name2": file_options,
+                    "type": nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"],
+                }
             }
-        }
+
+        return _delegate_inputs(node_cls._PROVIDER_NAME, _fallback)
 
     TITLE = "DualCLIPLoader (GGUF)"
 
-    def load_clip(self, clip_name1, clip_name2, type, device=None):
-        _ = device
-        original_loader = nodes.NODE_CLASS_MAPPINGS["DualCLIPLoaderGGUF"]()
-        clip = original_loader.load_clip(clip_name1, clip_name2, type)
-        clip[0].patcher.load(force_patch_weights=True)
+    def load_clip(self, *args, **kwargs):
+        original_loader = nodes.NODE_CLASS_MAPPINGS[self._PROVIDER_NAME]()
+        clip = _forward_call(original_loader.load_clip, args, kwargs)
+        patcher = getattr(clip[0], "patcher", None) if clip else None
+        if patcher is not None and callable(getattr(patcher, "load", None)):
+            patcher.load(force_patch_weights=True)
         return clip
 
 
 class TripleCLIPLoaderGGUF(CLIPLoaderGGUF):
+    _PROVIDER_NAME = "TripleCLIPLoaderGGUF"
+
     @classmethod
     def INPUT_TYPES(node_cls):
-        file_options = (node_cls.get_filename_list(),)
-        return {
-            "required": {
-                "clip_name1": file_options,
-                "clip_name2": file_options,
-                "clip_name3": file_options,
+        def _fallback():
+            file_options = (node_cls.get_filename_list(),)
+            return {
+                "required": {
+                    "clip_name1": file_options,
+                    "clip_name2": file_options,
+                    "clip_name3": file_options,
+                }
             }
-        }
+
+        return _delegate_inputs(node_cls._PROVIDER_NAME, _fallback)
 
     TITLE = "TripleCLIPLoader (GGUF)"
 
-    def load_clip(self, clip_name1, clip_name2, clip_name3, type="sd3"):
-        original_loader = nodes.NODE_CLASS_MAPPINGS["TripleCLIPLoaderGGUF"]()
-        return original_loader.load_clip(clip_name1, clip_name2, clip_name3, type)
-
 
 class QuadrupleCLIPLoaderGGUF(CLIPLoaderGGUF):
+    _PROVIDER_NAME = "QuadrupleCLIPLoaderGGUF"
+
     @classmethod
     def INPUT_TYPES(node_cls):
-        file_options = (node_cls.get_filename_list(),)
-        return {
-            "required": {
-                "clip_name1": file_options,
-                "clip_name2": file_options,
-                "clip_name3": file_options,
-                "clip_name4": file_options,
+        def _fallback():
+            file_options = (node_cls.get_filename_list(),)
+            return {
+                "required": {
+                    "clip_name1": file_options,
+                    "clip_name2": file_options,
+                    "clip_name3": file_options,
+                    "clip_name4": file_options,
+                }
             }
-        }
+
+        return _delegate_inputs(node_cls._PROVIDER_NAME, _fallback)
 
     TITLE = "QuadrupleCLIPLoader (GGUF)"
-
-    def load_clip(self, clip_name1, clip_name2, clip_name3, clip_name4, type="stable_diffusion"):
-        original_loader = nodes.NODE_CLASS_MAPPINGS["QuadrupleCLIPLoaderGGUF"]()
-        return original_loader.load_clip(clip_name1, clip_name2, clip_name3, clip_name4, type)
 
 
 def load_gguf_nodes():

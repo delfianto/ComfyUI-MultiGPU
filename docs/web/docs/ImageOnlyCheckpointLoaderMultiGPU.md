@@ -1,5 +1,21 @@
 # ImageOnlyCheckpointLoaderMultiGPU
 
-Select a checkpoint with `ckpt_name`. Choose the compute device with `device`.
+Loads image-to-video / SVD checkpoints returning `(MODEL, CLIP_VISION, VAE)`.
 
-The native loader returns MODEL, CLIP_VISION, VAE in that order. A checkpoint without embedded vision weights returns an empty CLIP_VISION output.
+- **Category**: `multigpu`
+- **Upstream / source**: ComfyUI `comfy_extras.nodes_video_model`
+
+## Inputs
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `ckpt_name` | `COMBO` | Video checkpoint filename. |
+| `device` | `COMBO` | Target execution device (`cuda:0`, `cuda:1`, `cpu`). |
+
+## Outputs
+
+| Output | Type | Description |
+| --- | --- | --- |
+| `MODEL` | `MODEL` | Video diffusion model. |
+| `CLIP_VISION` | `CLIP_VISION` | Embedded vision encoder. |
+| `VAE` | `VAE` | Video/image VAE. |

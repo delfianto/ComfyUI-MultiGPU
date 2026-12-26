@@ -1,20 +1,21 @@
 # DownloadAndLoadWav2VecModelMultiGPU
 
-`DownloadAndLoadWav2VecModelMultiGPU` downloads a preset Wav2Vec2 checkpoint from Hugging Face (if missing) and loads it onto the device you choose, mirroring WanVideo's helper while adding MultiGPU awareness.
+Downloads and loads HuggingFace Wav2Vec weights onto `device`.
+
+- **Category**: `multigpu/WanVideoWrapper`
+- **Upstream / source**: `ComfyUI-WanVideoWrapper` (`src/providers/wanvideo.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `model` | `STRING` | Preset identifier (`TencentGameMate/chinese-wav2vec2-base` or `facebook/wav2vec2-base-960h`). |
-| `base_precision` | `STRING` | Weight precision (`fp32`, `bf16`, `fp16`). |
-| `load_device` | `STRING` | Wan loader slot (`main_device` or `offload_device`). |
-| `device` | `STRING` | MultiGPU device to run the audio model. |
+| `model` | `COMBO` | HuggingFace repo ID. |
+| `base_precision` | `COMBO` | Precision. |
+| `load_device` | `COMBO` | Provider slot. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `wav2vec_model` | `WAV2VECMODEL` | Downloaded and loaded Wav2Vec2 model. |
+| `wav2vec_model` | `WAV2VECMODEL` | Loaded Wav2Vec model. |

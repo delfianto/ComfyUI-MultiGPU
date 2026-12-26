@@ -1,15 +1,20 @@
 # LoadFluxControlNetMultiGPU
 
-`LoadFluxControlNetMultiGPU` exposes device selection for XLabAI's FLUX ControlNet loader, letting you keep the ControlNet on a secondary GPU or the CPU while the main FLUX UNet stays on your primary compute device.
+Loads XLabs FLUX ControlNet weights onto `device`.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `x-flux-comfyui` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-All inputs from the upstream `LoadFluxControlNet` node remain unchanged. The MultiGPU variant introduces one optional field:
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `device` | `STRING` | MultiGPU device that will host the ControlNet during inference. |
+| `model_name` | `COMBO` | Base FLUX variant. |
+| `controlnet_path` | `COMBO` | XLabs ControlNet checkpoint. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-Outputs match the base FLUX ControlNet loader exactly; only the device placement differs.
+| Output | Type | Description |
+| --- | --- | --- |
+| `ControlNet` | `FluxControlNet` | Placed XLabs ControlNet. |

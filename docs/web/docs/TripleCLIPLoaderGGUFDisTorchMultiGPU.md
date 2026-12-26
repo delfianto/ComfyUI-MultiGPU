@@ -1,5 +1,24 @@
 # TripleCLIPLoaderGGUFDisTorchMultiGPU
 
-> **Deprecated**: DisTorch V1 legacy nodes are no longer supported. Please migrate to [TripleCLIPLoaderGGUFDisTorch2MultiGPU](TripleCLIPLoaderGGUFDisTorch2MultiGPU.md) for maintained functionality.
+Legacy v1 DisTorch wrapper for `TripleCLIPLoaderGGUF` retained for saved-workflow compatibility. Use `TripleCLIPLoaderGGUFDisTorch2MultiGPU` in new graphs.
 
-Only the DisTorch2 loader linked above receives updates; this legacy documentation is kept for historical context.
+- **Category**: `multigpu`
+- **Upstream / source**: `ComfyUI-GGUF` (`src/providers/gguf.py`)
+
+## Inputs
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `clip_name1` | `COMBO` | Encoder 1. |
+| `clip_name2` | `COMBO` | Encoder 2. |
+| `clip_name3` | `COMBO` | Encoder 3. |
+| `device` | `COMBO` | Target compute device (`cuda:0`, `cuda:1`, `cpu`). |
+| `virtual_vram_gb` | `FLOAT` | Legacy virtual VRAM budget in GiB (`0.0` to `24.0`). |
+| `use_other_vram` | `BOOLEAN` | Borrow VRAM from other visible GPUs before spilling to host RAM. |
+| `expert_mode_allocations` | `STRING` | Optional expert allocation string. Prefer `*DisTorch2MultiGPU` in new workflows. |
+
+## Outputs
+
+| Output | Type | Description |
+| --- | --- | --- |
+| `CLIP` | `CLIP` | Routed triple GGUF `CLIP` encoder. |

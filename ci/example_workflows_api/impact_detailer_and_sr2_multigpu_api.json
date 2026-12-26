@@ -1,0 +1,88 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "example.png"
+    }
+  },
+  "2": {
+    "class_type": "UltralyticsDetectorProviderMultiGPU",
+    "inputs": {
+      "model_name": "bbox/face_yolov8m.pt",
+      "device": "cpu"
+    }
+  },
+  "3": {
+    "class_type": "SAMLoaderMultiGPU",
+    "inputs": {
+      "model_name": "sam_vit_b_01ec64.pth",
+      "device_mode": "AUTO",
+      "device": "cpu"
+    }
+  },
+  "4": {
+    "class_type": "KandinskyImageSR2LoaderDisTorch2MultiGPU",
+    "inputs": {
+      "model_name": "kandinsky-imagesr-2.0-int8-convrot.safetensors",
+      "compute_dtype": "auto",
+      "fast_gelu_fusion": false,
+      "exact_mode": false,
+      "compute_device": "cuda:0",
+      "virtual_vram_gb": 1.0,
+      "donor_device": "cpu",
+      "expert_mode_allocations": "",
+      "eject_models": true,
+      "lora_mode": "merged"
+    }
+  },
+  "5": {
+    "class_type": "VAEUtils_CustomVAELoaderMultiGPU",
+    "inputs": {
+      "vae_name": "ae.safetensors",
+      "disable_offload": false,
+      "precision": "auto",
+      "device": "cuda:0"
+    }
+  },
+  "6": {
+    "class_type": "llama_cpp_model_loaderMultiGPU",
+    "inputs": {
+      "model": "qwen3-vl-8b-instruct-q4_k_m.gguf",
+      "mmproj": "None",
+      "chat_handler": "None",
+      "n_ctx": 8192,
+      "vram_limit": -1,
+      "device": "cpu",
+      "split_mode": "auto",
+      "tensor_split": "",
+      "n_cpu_moe": 0
+    }
+  },
+  "7": {
+    "class_type": "KandinskyImageSR2Upscale",
+    "inputs": {
+      "model": [
+        "4",
+        0
+      ],
+      "vae": [
+        "5",
+        0
+      ],
+      "image": [
+        "1",
+        0
+      ]
+    }
+  },
+  "8": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "7",
+        0
+      ],
+      "filename_prefix": "multigpu_sr2_finish"
+    }
+  }
+}

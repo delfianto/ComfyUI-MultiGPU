@@ -1,23 +1,19 @@
 # PulidModelLoaderMultiGPU
 
-`PulidModelLoaderMultiGPU` loads PuLID identity preservation checkpoints onto your chosen device so facial guidance workloads can avoid your primary rendering GPU.
+Loads PuLID identity adapter weights (`models/pulid`) onto `device`.
+
+- **Category**: `multigpu`
+- **Upstream / source**: `PuLID_ComfyUI` (`src/providers/optional_packs.py`)
 
 ## Inputs
 
-### Required
-
-| Parameter | Data Type | Description |
+| Parameter | Type | Description |
 | --- | --- | --- |
-| `pulid_file` | `STRING` | PuLID model file from `ComfyUI/models/pulid`. |
-
-### Optional
-
-| Parameter | Data Type | Description |
-| --- | --- | --- |
-| `device` | `STRING` | Device that will host the PuLID weights. |
+| `pulid_file` | `COMBO` | PuLID checkpoint. |
+| `device` | `COMBO` | Target device. |
 
 ## Outputs
 
-| Output Name | Data Type | Description |
+| Output | Type | Description |
 | --- | --- | --- |
-| `model` | `PULID` | Loaded PuLID model bundle. |
+| `PULID` | `PULID` | Placed PuLID model. |

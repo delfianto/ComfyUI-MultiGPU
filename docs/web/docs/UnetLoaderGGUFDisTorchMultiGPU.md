@@ -1,5 +1,22 @@
 # UnetLoaderGGUFDisTorchMultiGPU
 
-> **Deprecated**: DisTorch V1 legacy nodes are no longer supported. Please migrate to [UnetLoaderGGUFDisTorch2MultiGPU](UnetLoaderGGUFDisTorch2MultiGPU.md) for current DisTorch functionality.
+Legacy v1 DisTorch wrapper for `UnetLoaderGGUF` retained for saved-workflow compatibility. Use `UnetLoaderGGUFDisTorch2MultiGPU` in new graphs.
 
-The original DisTorch wrappers shipped with ComfyUI-MultiGPU V1 have been retired. This page remains for archival purposes only; new workflows should adopt the DisTorch2 node linked above, which receives ongoing fixes and feature updates.
+- **Category**: `multigpu/legacy`
+- **Upstream / source**: `ComfyUI-GGUF` (`src/providers/gguf.py`)
+
+## Inputs
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `unet_name` | `COMBO` | GGUF diffusion filename from `models/diffusion_models` / `models/unet`. |
+| `device` | `COMBO` | Target compute device (`cuda:0`, `cuda:1`, `cpu`). |
+| `virtual_vram_gb` | `FLOAT` | Legacy virtual VRAM budget in GiB (`0.0` to `24.0`). |
+| `use_other_vram` | `BOOLEAN` | Borrow VRAM from other visible GPUs before spilling to host RAM. |
+| `expert_mode_allocations` | `STRING` | Optional expert allocation string. Prefer `*DisTorch2MultiGPU` in new workflows. |
+
+## Outputs
+
+| Output | Type | Description |
+| --- | --- | --- |
+| `MODEL` | `MODEL` | Routed `GGUFModelPatcher`. |
