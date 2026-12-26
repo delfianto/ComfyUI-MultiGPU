@@ -10,6 +10,7 @@ from typing import Any
 import nodes
 import torch
 
+from ..distorch.compatibility import plan_socket_input, resolve_plan_role
 from ..runtime.devices import get_device_list
 from ..runtime.routing import route_output
 from ._onnx import onnx_device_scope
@@ -78,6 +79,7 @@ def _with_optional_device(schema: dict[str, Any]) -> dict[str, Any]:
             "tooltip": "Target device for model loading and detection inference.",
         },
     )
+    optional["plan"] = plan_socket_input()
     updated["optional"] = optional
     return updated
 
@@ -144,11 +146,14 @@ class UltralyticsDetectorProviderMultiGPU:
     RETURN_TYPES = ("BBOX_DETECTOR", "SEGM_DETECTOR")
     FUNCTION = "doit"
     CATEGORY = "multigpu/ecosystem/impact"
+    PLAN_ROLE = "aux"
     TITLE = "UltralyticsDetectorProvider (MultiGPU)"
 
-    def doit(self, *args, device=None, **kwargs):
+    def doit(self, *args, device=None, plan=None, **kwargs):
         from .. import cuda_device_guard
 
+        if plan is not None:
+            device = resolve_plan_role(plan, "aux", device=device)[0]
         _, default_dev = _default_device()
         target = str(device or default_dev)
         provider_cls = self._provider()
@@ -179,9 +184,12 @@ class SAMLoaderMultiGPU:
     RETURN_TYPES = ("SAM_MODEL",)
     FUNCTION = "load_model"
     CATEGORY = "multigpu/ecosystem/impact"
+    PLAN_ROLE = "aux"
     TITLE = "SAMLoader (MultiGPU)"
 
-    def load_model(self, model_name, device_mode="AUTO", device=None, *args, **kwargs):
+    def load_model(self, model_name, device_mode="AUTO", device=None, plan=None, *args, **kwargs):
+        if plan is not None:
+            device = resolve_plan_role(plan, "aux", device=device)[0]
         _, default_dev = _default_device()
         target = str(device or default_dev)
         effective_mode = "CPU" if target == "cpu" else device_mode
@@ -243,9 +251,12 @@ class ONNXDetectorProviderMultiGPU:
     RETURN_TYPES = ("BBOX_DETECTOR",)
     FUNCTION = "load_onnx"
     CATEGORY = "multigpu/ecosystem/impact"
+    PLAN_ROLE = "aux"
     TITLE = "ONNXDetectorProvider (MultiGPU)"
 
-    def load_onnx(self, *args, device=None, **kwargs):
+    def load_onnx(self, *args, device=None, plan=None, **kwargs):
+        if plan is not None:
+            device = resolve_plan_role(plan, "aux", device=device)[0]
         _, default_dev = _default_device()
         target = str(device or default_dev)
         provider_cls = self._provider()

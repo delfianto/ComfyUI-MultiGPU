@@ -1,6 +1,65 @@
 """Resolve fixed placement without changing core loader classes."""
 
 OFFLOAD_MODES = ("auto", "virtual_vram", "expert")
+PLAN_ROLES = ("unet", "clip", "vae", "aux")
+
+
+def plan_socket_input():
+    return (
+        "MULTIGPU_PLAN",
+        {
+            "tooltip": (
+                "Optional MultiGPU Hardware Settings plan override. "
+                "Leave disconnected to use this node's local device and offload widgets."
+            ),
+        },
+    )
+
+
+def resolve_plan_role(
+    plan,
+    role: str,
+    *,
+    device=None,
+    offload_mode=None,
+    virtual_vram_gb=0.0,
+    donor_device="cpu",
+    expert_mode_allocations="",
+    eject_models=False,
+    lora_mode="auto",
+):
+    """Apply role settings from a connected MULTIGPU_PLAN when provided."""
+    if not isinstance(plan, dict):
+        return (
+            device,
+            offload_mode,
+            virtual_vram_gb,
+            donor_device,
+            expert_mode_allocations,
+            eject_models,
+            lora_mode,
+        )
+    roles = plan.get("roles")
+    entry = roles.get(role) if isinstance(roles, dict) else None
+    if not isinstance(entry, dict):
+        return (
+            device,
+            offload_mode,
+            virtual_vram_gb,
+            donor_device,
+            expert_mode_allocations,
+            eject_models,
+            lora_mode,
+        )
+    return (
+        entry.get("device", device),
+        entry.get("offload_mode", offload_mode),
+        entry.get("virtual_vram_gb", virtual_vram_gb),
+        entry.get("donor_device", donor_device),
+        entry.get("expert_mode_allocations", expert_mode_allocations),
+        plan.get("eject_models", eject_models),
+        plan.get("lora_mode", lora_mode),
+    )
 
 
 def offload_mode_input(*, default: str = "auto"):

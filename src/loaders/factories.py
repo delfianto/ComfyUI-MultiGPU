@@ -8,7 +8,9 @@ from typing import Any
 from ..distorch.compatibility import (
     fixed_allocation,
     offload_mode_input,
+    plan_socket_input,
     resolve_offload_allocation,
+    resolve_plan_role,
     static_output,
 )
 from ..distorch.lora_policy import lora_mode_input, resolve_mode
@@ -205,6 +207,7 @@ def _append_unified_sharding_inputs(inputs, devices, *, supports_lora=True):
     )
     if supports_lora:
         optional["lora_mode"] = lora_mode_input()
+    optional["plan"] = plan_socket_input()
     return inputs
 
 
@@ -385,6 +388,7 @@ def _standard_loader(
     sharding=True,
     supports_lora=True,
     category="multigpu/core",
+    plan_role="unet",
 ):
     from .. import cuda_device_guard
 
@@ -397,12 +401,21 @@ def _standard_loader(
         class SimpleNodeOverride(cls):
             @classmethod
             def INPUT_TYPES(node_cls):
-                return _device_inputs(cls)[0]
+                inputs, _ = _device_inputs(cls)
+                inputs["optional"]["plan"] = plan_socket_input()
+                return inputs
 
             CATEGORY = category
+            PLAN_ROLE = plan_role
             FUNCTION = "override"
 
-            def override(self, *args, device=None, **kwargs):
+            @classmethod
+            def IS_CHANGED(node_cls, *_args, device=None, plan=None, **_kwargs):
+                return hashlib.sha256(repr((device, plan)).encode()).hexdigest()
+
+            def override(self, *args, device=None, plan=None, **kwargs):
+                if plan is not None:
+                    device = resolve_plan_role(plan, plan_role, device=device)[0]
                 with selected(device) as target:
                     if default_device_kwarg:
                         kwargs["device"] = "default"
@@ -426,6 +439,7 @@ def _standard_loader(
             return _append_unified_sharding_inputs(inputs, devices, supports_lora=supports_lora)
 
         CATEGORY = category
+        PLAN_ROLE = plan_role
         FUNCTION = "override"
 
         @classmethod
@@ -439,6 +453,7 @@ def _standard_loader(
             expert_mode_allocations="",
             eject_models=False,
             lora_mode="auto",
+            plan=None,
             **_kwargs,
         ):
             settings = (
@@ -449,6 +464,7 @@ def _standard_loader(
                 expert_mode_allocations,
                 eject_models,
                 lora_mode if supports_lora else "merged",
+                plan,
             )
             return hashlib.sha256(repr(settings).encode()).hexdigest()
 
@@ -462,8 +478,29 @@ def _standard_loader(
             expert_mode_allocations="",
             eject_models=False,
             lora_mode="auto",
+            plan=None,
             **kwargs,
         ):
+            if plan is not None:
+                (
+                    device,
+                    offload_mode,
+                    virtual_vram_gb,
+                    donor_device,
+                    expert_mode_allocations,
+                    eject_models,
+                    lora_mode,
+                ) = resolve_plan_role(
+                    plan,
+                    plan_role,
+                    device=device,
+                    offload_mode=offload_mode,
+                    virtual_vram_gb=virtual_vram_gb,
+                    donor_device=donor_device,
+                    expert_mode_allocations=expert_mode_allocations,
+                    eject_models=eject_models,
+                    lora_mode=lora_mode,
+                )
             with selected(device) as target:
                 if default_device_kwarg:
                     kwargs["device"] = "default"
@@ -508,6 +545,7 @@ def override_class(
     sharding=True,
     supports_lora=True,
     category="multigpu/core",
+    plan_role="unet",
 ):
     return _standard_loader(
         cls,
@@ -515,6 +553,7 @@ def override_class(
         sharding=sharding,
         supports_lora=supports_lora,
         category=category,
+        plan_role=plan_role,
     )
 
 
@@ -524,6 +563,7 @@ def override_class_clip(
     sharding=True,
     supports_lora=True,
     category="multigpu/core",
+    plan_role="clip",
 ):
     return _standard_loader(
         cls,
@@ -532,6 +572,7 @@ def override_class_clip(
         sharding=sharding,
         supports_lora=supports_lora,
         category=category,
+        plan_role=plan_role,
     )
 
 
@@ -541,6 +582,7 @@ def override_class_clip_no_device(
     sharding=True,
     supports_lora=True,
     category="multigpu/core",
+    plan_role="clip",
 ):
     return _standard_loader(
         cls,
@@ -548,10 +590,17 @@ def override_class_clip_no_device(
         sharding=sharding,
         supports_lora=supports_lora,
         category=category,
+        plan_role=plan_role,
     )
 
 
-def override_class_offload(cls, *, text_encoder=False, category="multigpu/core"):
+def override_class_offload(
+    cls,
+    *,
+    text_encoder=False,
+    category="multigpu/core",
+    plan_role: str | None = None,
+):
     """Also select the text encoder for providers loading both components."""
     from .. import (
         cuda_device_guard,
@@ -562,18 +611,23 @@ def override_class_offload(cls, *, text_encoder=False, category="multigpu/core")
     cls = _normalize_provider(cls)
     selected = _device_scope()
     select_encoder = _device_scope(encoder=True) if text_encoder else None
+    resolved_role = plan_role or ("clip" if text_encoder else "aux")
 
     class NodeOverride(cls):
         @classmethod
         def INPUT_TYPES(node_cls):
             inputs, devices = _device_inputs(cls)
             inputs["optional"]["offload_device"] = (devices, {"default": "cpu"})
+            inputs["optional"]["plan"] = plan_socket_input()
             return inputs
 
         CATEGORY = category
+        PLAN_ROLE = resolved_role
         FUNCTION = "override"
 
-        def override(self, *args, device=None, offload_device=None, **kwargs):
+        def override(self, *args, device=None, offload_device=None, plan=None, **kwargs):
+            if plan is not None:
+                device = resolve_plan_role(plan, resolved_role, device=device)[0]
             previous = get_current_unet_offload_device()
             encoder_scope = select_encoder(device) if select_encoder else nullcontext()
             with selected(device) as target, encoder_scope:

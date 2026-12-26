@@ -1,5 +1,7 @@
 """Advanced placement on top of ComfyUI's checkpoint and reload APIs."""
 
+import hashlib
+
 import comfy.sd
 import folder_paths
 import torch
@@ -7,7 +9,9 @@ import torch
 from ..distorch.compatibility import (
     fixed_allocation,
     offload_mode_input,
+    plan_socket_input,
     resolve_offload_allocation,
+    resolve_plan_role,
     static_output,
 )
 from ..distorch.lora_policy import lora_mode_input, resolve_mode
@@ -115,13 +119,49 @@ class CheckpointLoaderAdvancedMultiGPU:
                 "high_precision_loras": ("BOOLEAN", {"default": True}),
                 "eject_models": ("BOOLEAN", {"default": False}),
                 "lora_mode": lora_mode_input(),
+                "plan": plan_socket_input(),
             },
         }
 
     RETURN_TYPES = ("MODEL", "CLIP", "VAE")
     FUNCTION = "load_checkpoint"
     CATEGORY = "multigpu/core"
+    PLAN_ROLE = "checkpoint"
     TITLE = "Load Checkpoint Advanced (MultiGPU)"
+
+    @classmethod
+    def IS_CHANGED(
+        node_cls,
+        *_args,
+        unet_offload_mode="auto",
+        unet_virtual_vram_gb=0.0,
+        unet_donor_device="cpu",
+        unet_expert_mode_allocations="",
+        clip_offload_mode="auto",
+        clip_virtual_vram_gb=0.0,
+        clip_donor_device="cpu",
+        clip_expert_mode_allocations="",
+        high_precision_loras=True,
+        eject_models=False,
+        lora_mode="auto",
+        plan=None,
+        **_kwargs,
+    ):
+        settings = (
+            unet_offload_mode,
+            unet_virtual_vram_gb,
+            unet_donor_device,
+            unet_expert_mode_allocations,
+            clip_offload_mode,
+            clip_virtual_vram_gb,
+            clip_donor_device,
+            clip_expert_mode_allocations,
+            high_precision_loras,
+            eject_models,
+            lora_mode,
+            plan,
+        )
+        return hashlib.sha256(repr(settings).encode()).hexdigest()
 
     def load_checkpoint(
         self,
@@ -140,7 +180,48 @@ class CheckpointLoaderAdvancedMultiGPU:
         high_precision_loras=True,
         eject_models=False,
         lora_mode="auto",
+        plan=None,
     ):
+        if plan is not None:
+            (
+                unet_device,
+                unet_offload_mode,
+                unet_virtual_vram_gb,
+                unet_donor_device,
+                unet_expert_mode_allocations,
+                eject_models,
+                lora_mode,
+            ) = resolve_plan_role(
+                plan,
+                "unet",
+                device=unet_device,
+                offload_mode=unet_offload_mode,
+                virtual_vram_gb=unet_virtual_vram_gb,
+                donor_device=unet_donor_device,
+                expert_mode_allocations=unet_expert_mode_allocations,
+                eject_models=eject_models,
+                lora_mode=lora_mode,
+            )
+            (
+                clip_device,
+                clip_offload_mode,
+                clip_virtual_vram_gb,
+                clip_donor_device,
+                clip_expert_mode_allocations,
+                _,
+                _,
+            ) = resolve_plan_role(
+                plan,
+                "clip",
+                device=clip_device,
+                offload_mode=clip_offload_mode,
+                virtual_vram_gb=clip_virtual_vram_gb,
+                donor_device=clip_donor_device,
+                expert_mode_allocations=clip_expert_mode_allocations,
+                eject_models=eject_models,
+                lora_mode=lora_mode,
+            )
+            vae_device = resolve_plan_role(plan, "vae", device=vae_device)[0]
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         device_config = {
             "unet_device": unet_device,

@@ -6,6 +6,7 @@ from typing import Any
 import folder_paths
 import nodes
 
+from ..distorch.compatibility import plan_socket_input, resolve_plan_role
 from ..loaders.factories import override_class, override_class_offload
 from ..runtime.devices import get_device_list
 from ._onnx import onnx_device_scope
@@ -261,15 +262,19 @@ class PulidInsightFaceLoaderMultiGPU:
         default_dev = devices[1] if len(devices) > 1 else devices[0]
         optional = base.get("optional", {}).copy()
         optional["device"] = (devices, {"default": default_dev})
+        optional["plan"] = plan_socket_input()
         base["optional"] = optional
         return base
 
     RETURN_TYPES = ("FACEANALYSIS",)
     FUNCTION = "load_insightface"
     CATEGORY = "multigpu/ecosystem/pulid"
+    PLAN_ROLE = "aux"
     TITLE = "Load InsightFace (PuLID MultiGPU)"
 
-    def load_insightface(self, provider="CUDA", device=None, *args, **kwargs):
+    def load_insightface(self, provider="CUDA", device=None, plan=None, *args, **kwargs):
+        if plan is not None:
+            device = resolve_plan_role(plan, "aux", device=device)[0]
         devices = get_device_list()
         target = str(device or (devices[1] if len(devices) > 1 else devices[0]))
         effective_provider = provider
@@ -334,7 +339,10 @@ def load_nf4_nodes():
 def load_flux_controlnet_nodes():
     return {
         "LoadFluxControlNetMultiGPU": override_class(
-            LoadFluxControlNet, sharding=False, category="multigpu/ecosystem/xlabs"
+            LoadFluxControlNet,
+            sharding=False,
+            category="multigpu/ecosystem/xlabs",
+            plan_role="aux",
         )
     }
 
@@ -346,7 +354,10 @@ def load_mmaudio_nodes():
             MMAudioModelLoader, sharding=False, category=category
         ),
         "MMAudioFeatureUtilsLoaderMultiGPU": override_class(
-            MMAudioFeatureUtilsLoader, sharding=False, category=category
+            MMAudioFeatureUtilsLoader,
+            sharding=False,
+            category=category,
+            plan_role="aux",
         ),
         "MMAudioSamplerMultiGPU": override_class(MMAudioSampler, sharding=False, category=category),
     }
@@ -356,10 +367,10 @@ def load_pulid_nodes():
     category = "multigpu/ecosystem/pulid"
     return {
         "PulidModelLoaderMultiGPU": override_class(
-            PulidModelLoader, sharding=False, category=category
+            PulidModelLoader, sharding=False, category=category, plan_role="aux"
         ),
         "PulidInsightFaceLoaderMultiGPU": PulidInsightFaceLoaderMultiGPU,
         "PulidEvaClipLoaderMultiGPU": override_class(
-            PulidEvaClipLoader, sharding=False, category=category
+            PulidEvaClipLoader, sharding=False, category=category, plan_role="aux"
         ),
     }

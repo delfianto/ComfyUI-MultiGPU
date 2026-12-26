@@ -590,4 +590,61 @@ class LoaderExecutionTests(unittest.TestCase):
             # 6. Invalid offload_mode fails cleanly before mutating state.
             with self.assertRaisesRegex(ValueError, "Unknown offload_mode"):
                 node.override("m.safetensors", device="cuda:0", offload_mode="bogus")
+
+            # 7. Connected MULTIGPU_PLAN overrides local widgets by plan_role and updates IS_CHANGED.
+            self.registration.reset_mock()
+            plan = {
+                "version": 1,
+                "eject_models": True,
+                "lora_mode": "native",
+                "roles": {
+                    "unet": {
+                        "device": "cuda:1",
+                        "offload_mode": "virtual_vram",
+                        "virtual_vram_gb": 5.0,
+                        "donor_device": "cpu",
+                        "expert_mode_allocations": "",
+                    },
+                    "aux": {
+                        "device": "cpu",
+                        "offload_mode": "auto",
+                        "virtual_vram_gb": 0.0,
+                        "donor_device": "cpu",
+                        "expert_mode_allocations": "",
+                    },
+                },
+            }
+            self.assertIn("plan", unet_cls.INPUT_TYPES()["optional"])
+            (planned_out,) = node.override(
+                "m.safetensors",
+                device="cuda:0",
+                offload_mode="auto",
+                plan=plan,
+            )
+            self.assertIn("cuda:1;5.0;cpu", planned_out._distorch_v2_meta["full_allocation"])
+            self.assertTrue(planned_out._distorch_v2_meta["eject_models"])
+            self.assertEqual(planned_out._distorch_v2_meta["lora_mode"], "native")
+            self.assertNotEqual(
+                unet_cls.IS_CHANGED(device="cuda:0"),
+                unet_cls.IS_CHANGED(device="cuda:0", plan=plan),
+            )
+
+            seen_aux: list[str] = []
+            aux_cls = self.wrappers.override_class(
+                type(
+                    "AuxProv",
+                    (),
+                    {
+                        "INPUT_TYPES": classmethod(lambda _c: {"required": {}}),
+                        "FUNCTION": "load",
+                        "load": lambda _s: seen_aux.append(self.state["device"]) or (object(),),
+                    },
+                ),
+                sharding=False,
+                plan_role="aux",
+            )
+            self.assertEqual(aux_cls.PLAN_ROLE, "aux")
+            self.assertIn("plan", aux_cls.INPUT_TYPES()["optional"])
+            aux_cls().override(device="cuda:0", plan=plan)
+            self.assertEqual(seen_aux, ["cpu"])
         self.assert_restored()

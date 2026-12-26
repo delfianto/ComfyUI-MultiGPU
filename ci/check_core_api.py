@@ -171,6 +171,7 @@ def main():
     required = {
         "CheckpointLoaderAdvancedMultiGPU",
         "CheckpointLoaderAdvancedDisTorch2MultiGPU",
+        "MultiGPUDevicePlan",
         "DistributeModelDisTorch2",
         "UNETLoaderMultiGPU",
         "VAELoaderMultiGPU",

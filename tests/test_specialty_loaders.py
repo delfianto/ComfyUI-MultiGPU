@@ -671,6 +671,7 @@ class SpecialtyLoaderTests(unittest.TestCase):
 
         registered = entry.NODE_CLASS_MAPPINGS
         display_names = entry.NODE_DISPLAY_NAME_MAPPINGS
+        self.assertIn("MultiGPUDevicePlan", registered)
         self.assertIn("DistributeModelDisTorch2", registered)
         self.assertEqual(set(display_names), set(registered))
         for name in p4_paired:
@@ -695,8 +696,36 @@ class SpecialtyLoaderTests(unittest.TestCase):
             core_nodes = load_module("loaders.core_nodes")
 
         dist_cls = core_nodes.DistributeModelDisTorch2
+        plan_cls = core_nodes.MultiGPUDevicePlan
         self.assertEqual(dist_cls.CATEGORY, "multigpu/utilities")
+        self.assertEqual(plan_cls.CATEGORY, "multigpu/utilities")
         self.assertEqual(dist_cls.RETURN_TYPES, ("MODEL", "CLIP", "VAE"))
+        self.assertEqual(plan_cls.RETURN_TYPES, ("MULTIGPU_PLAN",))
+
+        # On a dual-GPU device list ['cpu', 'cuda:0', 'cuda:1'], MultiGPUDevicePlan defaults
+        # UNet to cuda:0 and CLIP/VAE/Aux to cuda:1.
+        plan_schema = plan_cls.INPUT_TYPES()["required"]
+        self.assertEqual(plan_schema["unet_device"][1]["default"], "cuda:0")
+        self.assertEqual(plan_schema["clip_device"][1]["default"], "cuda:1")
+        self.assertEqual(plan_schema["vae_device"][1]["default"], "cuda:1")
+        self.assertEqual(plan_schema["aux_device"][1]["default"], "cuda:1")
+
+        (built_plan,) = plan_cls().build_plan(
+            unet_device="cuda:0",
+            unet_offload_mode="virtual_vram",
+            unet_virtual_vram_gb=3.0,
+            unet_donor_device="cpu",
+            clip_device="cuda:1",
+            vae_device="cpu",
+            aux_device="cuda:1",
+            eject_models=True,
+            lora_mode="native",
+        )
+        self.assertEqual(built_plan["roles"]["unet"]["device"], "cuda:0")
+        self.assertEqual(built_plan["roles"]["clip"]["device"], "cuda:1")
+        self.assertEqual(built_plan["roles"]["vae"]["device"], "cpu")
+        with self.assertRaisesRegex(ValueError, "Unknown offload_mode"):
+            plan_cls().build_plan(unet_offload_mode="invalid")
 
         def make_patcher():
             inner = SimpleNamespace()
@@ -769,3 +798,43 @@ class SpecialtyLoaderTests(unittest.TestCase):
             dist_cls.IS_CHANGED(device="cuda:0", offload_mode="auto"),
             dist_cls.IS_CHANGED(device="cuda:0", offload_mode="virtual_vram"),
         )
+
+        # Independent per-component devices + MULTIGPU_PLAN override on DistributeModelDisTorch2.
+        self.registration.reset_mock()
+        ind_m, ind_c, ind_v = node.distribute(
+            device="cuda:0",
+            clip_device="cuda:1",
+            vae_device="cpu",
+            model=make_patcher(),
+            clip=SimpleNamespace(patcher=make_patcher()),
+            vae=SimpleNamespace(
+                patcher=make_patcher(),
+                first_stage_model=torch.nn.Conv2d(4, 3, 1),
+                device=torch.device("cuda:0"),
+                vae_dtype=torch.float32,
+                working_dtypes=[torch.float32],
+            ),
+        )
+        assert ind_m is not None and ind_c is not None and ind_v is not None
+        self.assertEqual(ind_m.load_device, torch.device("cuda:0"))
+        self.assertEqual(ind_c.patcher.load_device, torch.device("cuda:1"))
+        self.assertEqual(ind_v.patcher.load_device, torch.device("cpu"))
+
+        plan_m, plan_c, plan_v = node.distribute(
+            device="cpu",
+            model=make_patcher(),
+            clip=SimpleNamespace(patcher=make_patcher()),
+            vae=SimpleNamespace(
+                patcher=make_patcher(),
+                first_stage_model=torch.nn.Conv2d(4, 3, 1),
+                device=torch.device("cuda:0"),
+                vae_dtype=torch.float32,
+                working_dtypes=[torch.float32],
+            ),
+            plan=built_plan,
+        )
+        assert plan_m is not None and plan_c is not None and plan_v is not None
+        self.assertEqual(plan_m.load_device, torch.device("cuda:0"))
+        self.assertIn("cuda:0;3.0;cpu", plan_m._distorch_v2_meta["full_allocation"])
+        self.assertEqual(plan_c.patcher.load_device, torch.device("cuda:1"))
+        self.assertEqual(plan_v.patcher.load_device, torch.device("cpu"))

@@ -49,6 +49,7 @@ def load_kandinsky_sr2_nodes():
             direct_model=True,
             supports_lora=False,
             category="multigpu/ecosystem/kandinsky",
+            plan_role="aux",
         ),
         "KandinskyImageSR2LoaderDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(
             KandinskyImageSR2Loader, direct_model=True

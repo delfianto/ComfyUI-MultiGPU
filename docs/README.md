@@ -16,8 +16,9 @@ Every `ModelPatcher`-backed `*MultiGPU` loader now combines single-device placem
 | `virtual_vram` | `device`, `virtual_vram_gb`, `donor_device`, `eject_models` *(+ `lora_mode` on `MODEL`/`CLIP` loaders)* | Offloads `virtual_vram_gb` GiB of cast-capable linear/conv layers from `device` onto `donor_device` (`cpu` or `cuda:1`). |
 | `expert` | `device`, `expert_mode_allocations`, `eject_models` *(+ `lora_mode` on `MODEL`/`CLIP` loaders)* | Splits layers across any number of GPUs and CPU RAM using an explicit byte, percentage, or capacity-fraction string. |
 
+- **`MultiGPUDevicePlan` (`MultiGPU Hardware Settings`, `multigpu/utilities`)** centralizes `unet`, `clip`, `vae`, and `aux` device + offload settings into **one master card** for large graphs. With `auto_sync_canvas = True`, edits on the master card update matching unpinned `*MultiGPU` loaders across the canvas with zero wires; manually changing a widget on an individual loader automatically pins its local override (`mgpu_pin_local`, toggleable via right-click). Its `plan` (`MULTIGPU_PLAN`) output can also be wired to the optional `plan` socket on loaders for headless API pipelines or `Anything Everywhere` broadcasts.
 - **`CheckpointLoaderAdvancedMultiGPU`** provides independent `unet_device`, `clip_device`, and `vae_device` selectors plus independent `unet_offload_mode` and `clip_offload_mode` sections.
-- **`DistributeModelDisTorch2` (`multigpu/utilities`)** accepts `MODEL`, `CLIP`, and/or `VAE` outputs from any unwrapped third-party loader and applies target `device` routing and DisTorch2 sharding post-load.
+- **`DistributeModelDisTorch2` (`multigpu/utilities`)** accepts `MODEL`, `CLIP`, and/or `VAE` outputs from any stock or unwrapped third-party loader and applies independent per-component device routing (`device`, `clip_device`, `vae_device`) and DisTorch2 sharding post-load.
 - **Backward compatibility (`multigpu/legacy`)**: All 44 historical `*DisTorch2MultiGPU`, `*DisTorchMultiGPU` (v1), and `UNetLoaderLP` classes remain registered with `DEPRECATED = True` so ComfyUI hides them from add-node menus while loading and executing existing workflows without modification.
 
 ---
@@ -60,8 +61,9 @@ Every node below exports a clean human-readable display name (`NODE_DISPLAY_NAME
 
 | Active Node | Legacy Alias (`multigpu/legacy`) | Purpose |
 | --- | --- | --- |
+| [MultiGPUDevicePlan](web/docs/MultiGPUDevicePlan.md) | — | Centralized workflow-wide GPU/CPU & DisTorch2 dashboard (`unet`, `clip`, `vae`, `aux`) with zero-wire canvas sync, per-node pin overrides, and `MULTIGPU_PLAN` output. |
 | [DeviceSelectorMultiGPU](web/docs/DeviceSelectorMultiGPU.md) | [UNetLoaderLP](web/docs/UNetLoaderLP.md) | Reusable `MULTIGPUDEVICE` link source; legacy low-precision CPU-LoRA UNet loader. |
-| [DistributeModelDisTorch2](web/docs/DistributeModelDisTorch2.md) | — | Post-loader device placement and DisTorch2 layer sharding for `MODEL`, `CLIP`, and `VAE` from unwrapped loaders. |
+| [DistributeModelDisTorch2](web/docs/DistributeModelDisTorch2.md) | — | Post-loader independent per-component (`MODEL`, `CLIP`, `VAE`) device placement and DisTorch2 layer sharding hub. |
 
 ### Core ComfyUI loaders (`multigpu/core`)
 

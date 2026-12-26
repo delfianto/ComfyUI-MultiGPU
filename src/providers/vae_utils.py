@@ -63,6 +63,7 @@ def load_vae_utils_nodes():
                 VAEUtilsCustomVAELoader,
                 supports_lora=False,
                 category="multigpu/ecosystem/vae_utils",
+                plan_role="vae",
             )
         ),
         "VAEUtils_CustomVAELoaderDisTorch2MultiGPU": _with_offload_sync(

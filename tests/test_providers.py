@@ -362,7 +362,7 @@ class ProviderIntegrationTests(unittest.TestCase):
             schema = wrapper_cls.INPUT_TYPES()
             self.assertEqual(
                 set(schema["optional"]),
-                {"device", "split_mode", "tensor_split", "n_cpu_moe"},
+                {"device", "split_mode", "tensor_split", "n_cpu_moe", "plan"},
             )
 
             base_kwargs = {
@@ -1052,6 +1052,17 @@ class ProviderIntegrationTests(unittest.TestCase):
             self.assertEqual(lama_devices[-1], "cuda:1")
             self.assertEqual(str(fake_lama_helpers.comfy_torch_device()), "cuda:0")
 
+            # MULTIGPU_PLAN aux role overrides AusBoss LaMa device when connected.
+            lama_cls().inpaint(
+                frames,
+                torch.ones((2, 8, 8)),
+                "big-lama.pt",
+                unique_id="43",
+                device="cuda:0",
+                plan={"roles": {"aux": {"device": "cpu"}}},
+            )
+            self.assertEqual(lama_devices[-1], "cpu")
+
     def test_web_docs_cover_all_nodes_and_example_workflows_are_paired(self):
         import json
 
@@ -1128,7 +1139,7 @@ class ProviderIntegrationTests(unittest.TestCase):
 
         expected_nodes = set(all_mappings)
         doc_stems = {p.stem for p in web_docs_dir.glob("*.md")}
-        self.assertEqual(len(expected_nodes), 121)
+        self.assertEqual(len(expected_nodes), 122)
         self.assertEqual(doc_stems, expected_nodes)
         self.assertEqual(set(catalog.DISPLAY_NAMES), expected_nodes)
 
@@ -1142,7 +1153,7 @@ class ProviderIntegrationTests(unittest.TestCase):
         }
         active_ids = expected_nodes - deprecated_ids
         self.assertEqual(len(deprecated_ids), 44)
-        self.assertEqual(len(active_ids), 77)
+        self.assertEqual(len(active_ids), 78)
         for nid in deprecated_ids:
             self.assertTrue(
                 nid.endswith(("DisTorch2MultiGPU", "DisTorchMultiGPU")) or nid == "UNetLoaderLP",
@@ -1176,7 +1187,10 @@ class ProviderIntegrationTests(unittest.TestCase):
 
         ui_ext = root / "docs/web/js/multigpu_ui.js"
         self.assertTrue(ui_ext.is_file())
-        self.assertIn("ComfyUI.MultiGPU.ProgressiveUI", ui_ext.read_text(encoding="utf-8"))
+        ui_source = ui_ext.read_text(encoding="utf-8")
+        self.assertIn("ComfyUI.MultiGPU.ProgressiveUI", ui_source)
+        self.assertIn("MultiGPUDevicePlan", ui_source)
+        self.assertIn("mgpu_pin_local", ui_source)
 
         # Verify markdown naming convention in docs/ (all lowercase except README.md).
         for md_file in (root / "docs").glob("*.md"):

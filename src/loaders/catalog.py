@@ -32,6 +32,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "SAM3DBody_LoaderMultiGPU": "Load SAM 3D Body (MultiGPU)",
     "LoadBackgroundRemovalModelMultiGPU": "Load Background Removal Model (MultiGPU)",
     # Utilities (multigpu/utilities)
+    "MultiGPUDevicePlan": "MultiGPU Hardware Settings",
     "DeviceSelectorMultiGPU": "Device Selector (MultiGPU)",
     "DistributeModelDisTorch2": "Distribute Model / CLIP / VAE (DisTorch2)",
     # Ecosystem: GGUF (multigpu/ecosystem/gguf)

@@ -22,6 +22,9 @@ from .core_nodes import (
     DistributeModelDisTorch2 as DistributeModelDisTorch2,
 )
 from .core_nodes import (
+    MultiGPUDevicePlan as MultiGPUDevicePlan,
+)
+from .core_nodes import (
     UNetLoaderLP as UNetLoaderLP,
 )
 from .core_nodes import (

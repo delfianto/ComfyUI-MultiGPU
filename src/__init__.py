@@ -24,6 +24,9 @@ from .loaders import (
     DistributeModelDisTorch2 as DistributeModelDisTorch2,
 )
 from .loaders import (
+    MultiGPUDevicePlan as MultiGPUDevicePlan,
+)
+from .loaders import (
     UNetLoaderLP as UNetLoaderLP,
 )
 from .loaders import (

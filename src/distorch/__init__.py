@@ -4,6 +4,9 @@ from .compatibility import (
     OFFLOAD_MODES as OFFLOAD_MODES,
 )
 from .compatibility import (
+    PLAN_ROLES as PLAN_ROLES,
+)
+from .compatibility import (
     fixed_allocation as fixed_allocation,
 )
 from .compatibility import (
@@ -13,7 +16,13 @@ from .compatibility import (
     offload_mode_input as offload_mode_input,
 )
 from .compatibility import (
+    plan_socket_input as plan_socket_input,
+)
+from .compatibility import (
     resolve_offload_allocation as resolve_offload_allocation,
+)
+from .compatibility import (
+    resolve_plan_role as resolve_plan_role,
 )
 from .compatibility import (
     static_output as static_output,

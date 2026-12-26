@@ -14,7 +14,9 @@ import torch
 from ..distorch.compatibility import (
     fixed_allocation,
     offload_mode_input,
+    plan_socket_input,
     resolve_offload_allocation,
+    resolve_plan_role,
     static_output,
 )
 from ..distorch.donor_memory import allocation_scope
@@ -157,6 +159,7 @@ class AusBossFlashVSRUpscaleMultiGPU:
             },
         )
         optional["eject_models"] = ("BOOLEAN", {"default": False})
+        optional["plan"] = plan_socket_input()
         base["optional"] = optional
         return base
 
@@ -164,6 +167,7 @@ class AusBossFlashVSRUpscaleMultiGPU:
     RETURN_NAMES = ("frames",)
     FUNCTION = "upscale"
     CATEGORY = "multigpu/ecosystem/ausboss"
+    PLAN_ROLE = "aux"
     TITLE = "FlashVSR 1.3B Upscale (MultiGPU)"
 
     @classmethod
@@ -176,6 +180,7 @@ class AusBossFlashVSRUpscaleMultiGPU:
         donor_device="cpu",
         expert_mode_allocations="",
         eject_models=False,
+        plan=None,
         **_kwargs,
     ):
         settings = (
@@ -185,6 +190,7 @@ class AusBossFlashVSRUpscaleMultiGPU:
             donor_device,
             expert_mode_allocations,
             eject_models,
+            plan,
         )
         return hashlib.sha256(repr(settings).encode()).hexdigest()
 
@@ -197,8 +203,11 @@ class AusBossFlashVSRUpscaleMultiGPU:
         donor_device="cpu",
         expert_mode_allocations="",
         eject_models=False,
+        plan=None,
         **kwargs,
     ):
+        if plan is not None:
+            device = resolve_plan_role(plan, "aux", device=device)[0]
         _, default_dev = _default_device()
         target = str(device or default_dev)
         allocation = resolve_offload_allocation(
@@ -311,6 +320,7 @@ class AusBossLaMaInpaintMultiGPU:
             devices,
             {"default": default_dev, "tooltip": "Target device for LaMa batch inpainting."},
         )
+        optional["plan"] = plan_socket_input()
         base["optional"] = optional
         return base
 
@@ -318,6 +328,7 @@ class AusBossLaMaInpaintMultiGPU:
     RETURN_NAMES = ("image",)
     FUNCTION = "inpaint"
     CATEGORY = "multigpu/ecosystem/ausboss"
+    PLAN_ROLE = "aux"
     TITLE = "LaMa Inpaint (MultiGPU)"
 
     @classmethod
@@ -330,9 +341,11 @@ class AusBossLaMaInpaintMultiGPU:
     def __init__(self):
         self._delegate = None
 
-    def inpaint(self, *args, device=None, **kwargs):
+    def inpaint(self, *args, device=None, plan=None, **kwargs):
         from .. import multigpu_runtime_device_guard
 
+        if plan is not None:
+            device = resolve_plan_role(plan, "aux", device=device)[0]
         _, default_dev = _default_device()
         target = str(device or default_dev)
         resolved_dev = torch.device(target)

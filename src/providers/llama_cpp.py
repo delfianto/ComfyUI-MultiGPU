@@ -8,6 +8,7 @@ from typing import Any
 
 import nodes
 
+from ..distorch.compatibility import plan_socket_input, resolve_plan_role
 from ..runtime.devices import get_device_list
 
 _SPLIT_MODES: dict[str, int] = {
@@ -209,6 +210,7 @@ class LlamaCppModelLoaderMultiGPU:
                 "tooltip": "Number of MoE expert layers to keep on CPU RAM (0 keeps native behavior).",
             },
         )
+        optional["plan"] = plan_socket_input()
         base["optional"] = optional
         return base
 
@@ -216,6 +218,7 @@ class LlamaCppModelLoaderMultiGPU:
     RETURN_NAMES = ("llama_model",)
     FUNCTION = "loadmodel"
     CATEGORY = "multigpu/ecosystem/llama_cpp"
+    PLAN_ROLE = "clip"
     TITLE = "Llama-cpp Model Loader (MultiGPU)"
 
     def loadmodel(
@@ -225,8 +228,11 @@ class LlamaCppModelLoaderMultiGPU:
         split_mode="auto",
         tensor_split="",
         n_cpu_moe=0,
+        plan=None,
         **kwargs,
     ):
+        if plan is not None:
+            device = resolve_plan_role(plan, "clip", device=device)[0]
         placement = _normalize_placement(device, split_mode, tensor_split, n_cpu_moe)
         provider_cls = self._provider()
         provider_module = inspect.getmodule(provider_cls)

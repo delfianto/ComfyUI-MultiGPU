@@ -184,3 +184,51 @@ class CheckpointAPITests(unittest.TestCase):
         )
         self.assertTrue(self.clip.patcher.is_clip)
         self.assertEqual(self.model._distorch_v2_meta["lora_mode"], "runtime")
+
+        # Connected MULTIGPU_PLAN overrides unet, clip, and vae roles from one plan object.
+        self.core.reset_mock()
+        self.register.reset_mock()
+        self.assertIn("plan", schema["optional"])
+        plan = {
+            "version": 1,
+            "eject_models": True,
+            "lora_mode": "native",
+            "roles": {
+                "unet": {
+                    "device": "cuda:0",
+                    "offload_mode": "virtual_vram",
+                    "virtual_vram_gb": 3.0,
+                    "donor_device": "cpu",
+                    "expert_mode_allocations": "",
+                },
+                "clip": {
+                    "device": "cpu",
+                    "offload_mode": "auto",
+                    "virtual_vram_gb": 0.0,
+                    "donor_device": "cpu",
+                    "expert_mode_allocations": "",
+                },
+                "vae": {
+                    "device": "cuda:0",
+                    "offload_mode": "auto",
+                    "virtual_vram_gb": 0.0,
+                    "donor_device": "cpu",
+                    "expert_mode_allocations": "",
+                },
+            },
+        }
+        loader.load_checkpoint(
+            "ckpt.safetensors",
+            "cpu",
+            "cuda:0",
+            "cpu",
+            plan=plan,
+        )
+        self.assertEqual(
+            self.core.call_args.kwargs["model_options"]["load_device"], torch.device("cuda:0")
+        )
+        self.assertEqual(
+            self.core.call_args.kwargs["te_model_options"]["load_device"], torch.device("cpu")
+        )
+        self.assertIn("cuda:0;3.0;cpu", self.model._distorch_v2_meta["full_allocation"])
+        self.assertEqual(self.model._distorch_v2_meta["lora_mode"], "native")

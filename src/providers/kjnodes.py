@@ -6,6 +6,7 @@ from typing import Any
 import nodes
 import torch
 
+from ..distorch.compatibility import resolve_plan_role
 from ..loaders.factories import (
     override_class,
     override_class_with_distorch_safetensor_v2,
@@ -159,13 +160,19 @@ def _with_checkpoint_component_routing(node_cls: Any, *, primary_key: str) -> An
     def _routed_override(self, *args, clip_device=_SAME_DEVICE, vae_device=_SAME_DEVICE, **kwargs):
         devices = get_device_list()
         default_dev = devices[1] if len(devices) > 1 else devices[0]
+        plan = kwargs.get("plan")
         primary_target = str(kwargs.get(primary_key) or default_dev)
+        if plan is not None:
+            primary_target = str(resolve_plan_role(plan, "unet", device=primary_target)[0])
         out = orig_override(self, *args, **kwargs)
         if not isinstance(out, (tuple, list)) or len(out) < 3:
             return out
         model, clip, vae, *rest = out
         resolved_clip = primary_target if clip_device in (None, _SAME_DEVICE) else str(clip_device)
         resolved_vae = primary_target if vae_device in (None, _SAME_DEVICE) else str(vae_device)
+        if plan is not None:
+            resolved_clip = str(resolve_plan_role(plan, "clip", device=resolved_clip)[0])
+            resolved_vae = str(resolve_plan_role(plan, "vae", device=resolved_vae)[0])
         if clip is not None and getattr(clip, "patcher", None) is not None:
             clip = route_output(clip, resolved_clip)
         if vae is not None and getattr(vae, "patcher", None) is not None:
@@ -174,6 +181,7 @@ def _with_checkpoint_component_routing(node_cls: Any, *, primary_key: str) -> An
 
     node_cls.INPUT_TYPES = _extended_inputs
     node_cls.override = _routed_override
+    node_cls.PLAN_ROLE = "checkpoint"
     return node_cls
 
 
@@ -186,7 +194,9 @@ def load_kjnodes_nodes():
         ),
         "GGUFLoaderKJMultiGPU": override_class(GGUFLoaderKJ, category=category),
         "GGUFLoaderKJDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(GGUFLoaderKJ),
-        "VAELoaderKJMultiGPU": override_class(VAELoaderKJ, supports_lora=False, category=category),
+        "VAELoaderKJMultiGPU": override_class(
+            VAELoaderKJ, supports_lora=False, category=category, plan_role="vae"
+        ),
         "VAELoaderKJDisTorch2MultiGPU": override_class_with_distorch_safetensor_v2(
             VAELoaderKJDisTorchBase
         ),
