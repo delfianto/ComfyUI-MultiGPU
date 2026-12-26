@@ -235,6 +235,41 @@ const SECTION_LAYOUTS = {
             foldWidgets: [],
         },
     ],
+    CheckpointLoaderAdvancedMultiGPU: [
+        {
+            id: "ckpt",
+            title: "CHECKPOINT",
+            before: "ckpt_name",
+            topGap: 4,
+            deviceWidget: null,
+            modeWidget: null,
+            foldWidgets: [],
+        },
+        {
+            id: "hw",
+            title: "DEVICE & OFFLOAD",
+            before: "unet_device",
+            topGap: 10,
+            deviceWidget: "unet_device",
+            modeWidget: "unet_offload_mode",
+            foldWidgets: [
+                "unet_device",
+                "clip_device",
+                "vae_device",
+                "unet_offload_mode",
+                "unet_virtual_vram_gb",
+                "unet_donor_device",
+                "unet_expert_mode_allocations",
+                "clip_offload_mode",
+                "clip_virtual_vram_gb",
+                "clip_donor_device",
+                "clip_expert_mode_allocations",
+                "high_precision_loras",
+                "eject_models",
+                "lora_mode",
+            ],
+        },
+    ],
 };
 
 const PLACEMENT_WIDGET_NAMES = new Set([
@@ -598,10 +633,21 @@ function updateMultiRoleVisibility(node, app) {
     );
     if (!prefixes.length) return;
 
+    const hwFolded =
+        getNodeClass(node) === "CheckpointLoaderAdvancedMultiGPU" && isSectionFolded(node, "hw");
     let anySharded = false;
     let changed = false;
+
+    if (getNodeClass(node) === "CheckpointLoaderAdvancedMultiGPU") {
+        for (const devKey of ["unet_device", "clip_device", "vae_device"]) {
+            changed = setWidgetVisible(findWidget(node, devKey), !hwFolded) || changed;
+        }
+        changed = setWidgetVisible(findWidget(node, "unet_offload_mode"), !hwFolded) || changed;
+        changed = setWidgetVisible(findWidget(node, "clip_offload_mode"), !hwFolded) || changed;
+    }
+
     for (const prefix of prefixes) {
-        const folded = isSectionFolded(node, prefix);
+        const folded = hwFolded || isSectionFolded(node, prefix);
         const mode = findWidget(node, `${prefix}_offload_mode`)?.value || "auto";
         if (mode !== "auto") anySharded = true;
 
@@ -634,9 +680,12 @@ function updateMultiRoleVisibility(node, app) {
             changed;
     }
 
-    changed = setWidgetVisible(findWidget(node, "high_precision_loras"), anySharded) || changed;
-    changed = setWidgetVisible(findWidget(node, "eject_models"), anySharded) || changed;
-    changed = setWidgetVisible(findWidget(node, "lora_mode"), anySharded) || changed;
+    changed =
+        setWidgetVisible(findWidget(node, "high_precision_loras"), !hwFolded && anySharded) ||
+        changed;
+    changed =
+        setWidgetVisible(findWidget(node, "eject_models"), !hwFolded && anySharded) || changed;
+    changed = setWidgetVisible(findWidget(node, "lora_mode"), !hwFolded && anySharded) || changed;
 
     if (changed) {
         refitNodeHeight(node, app);
