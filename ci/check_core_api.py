@@ -98,7 +98,15 @@ def main():
         default=0,
         help="Repeat checkpoint and H3 LoRA load/unload checks",
     )
+    parser.add_argument(
+        "--switching-rounds",
+        type=int,
+        default=1,
+        help="Repeat all supplied --aimdo model-family probes to verify zero VRAM growth",
+    )
     args = parser.parse_args()
+    if args.switching_rounds < 1:
+        parser.error("--switching-rounds must be >= 1")
     if args.stress_cycles < 0 or (
         args.stress_cycles and not (args.aimdo and args.checkpoint and args.h3_loras)
     ):
@@ -426,32 +434,68 @@ def main():
             mm.unload_all_models()
             print(f"Distributed forward pass matched CPU reference: {devices}")
     if args.aimdo:
+        import gc
+
         assert implementation._aimdo_device_ready(torch.device("cuda:0")) is True
-        with torch.inference_mode():
-            if args.checkpoint and not args.stress_cycles:
-                check_checkpoint(args.checkpoint, nodes, folder_paths, mm)
-            if args.vision:
-                check_vision(args.vision, nodes, folder_paths, mm)
-            if args.upscale_model:
-                check_upscale_model(args.upscale_model, nodes, folder_paths, mm)
-            if args.model_patch:
-                check_model_patch(args.model_patch, nodes, folder_paths, mm)
-            for clip_spec in args.clip_probe:
-                check_clip_family(clip_spec, nodes, folder_paths, mm)
-            for unet_path in args.unet_probe:
-                check_modern_unet(unet_path, nodes, folder_paths, mm)
-            if args.kandinsky_sr2:
-                check_kandinsky_sr2(args.kandinsky_sr2, args.kandinsky_vae, nodes, folder_paths, mm)
-            if args.h3_audio:
-                check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
-            if args.h3_unet:
-                check_quantized(args.h3_unet, nodes, folder_paths, mm)
-                if args.stress_cycles:
-                    stress_lifecycle(args, nodes, folder_paths, mm)
-                elif args.h3_loras:
-                    check_lora_stack(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
-        # Match the executor cleanup before AIMDO is torn down at process exit.
-        mm.reset_cast_buffers()
+        baseline_loaded = {id(m) for m in mm.loaded_models()}
+        round1_allocated: int | None = None
+        for sw_round in range(args.switching_rounds):
+            torch.cuda.reset_peak_memory_stats()
+            with torch.inference_mode():
+                if args.checkpoint and not args.stress_cycles:
+                    check_checkpoint(args.checkpoint, nodes, folder_paths, mm)
+                if args.vision:
+                    check_vision(args.vision, nodes, folder_paths, mm)
+                if args.upscale_model:
+                    check_upscale_model(args.upscale_model, nodes, folder_paths, mm)
+                if args.model_patch:
+                    check_model_patch(args.model_patch, nodes, folder_paths, mm)
+                for clip_spec in args.clip_probe:
+                    check_clip_family(clip_spec, nodes, folder_paths, mm)
+                for unet_path in args.unet_probe:
+                    check_modern_unet(unet_path, nodes, folder_paths, mm)
+                if args.kandinsky_sr2:
+                    check_kandinsky_sr2(
+                        args.kandinsky_sr2, args.kandinsky_vae, nodes, folder_paths, mm
+                    )
+                if args.h3_audio:
+                    check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
+                if args.h3_unet:
+                    check_quantized(args.h3_unet, nodes, folder_paths, mm)
+                    if args.stress_cycles:
+                        stress_lifecycle(args, nodes, folder_paths, mm)
+                    elif args.h3_loras:
+                        check_lora_stack(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
+            mm.unload_all_models()
+            mm.reset_cast_buffers()
+            gc.collect()
+            mm.soft_empty_cache()
+            torch.cuda.synchronize()
+            survivors = [m for m in mm.loaded_models() if id(m) not in baseline_loaded]
+            assert not survivors, f"Models survived multi-family cleanup: {survivors}"
+            allocated_bytes = torch.cuda.memory_allocated()
+            reserved_bytes = torch.cuda.memory_reserved()
+            peak_mib = torch.cuda.max_memory_allocated() / (1024**2)
+            free_b, total_b = torch.cuda.mem_get_info()
+            used_mib = (total_b - free_b) / (1024**2)
+            # One-time cuBLAS / RoPE / modulation buffers (< 4 MiB) may remain cached
+            # after round 1, but subsequent rounds must exhibit zero memory growth.
+            assert allocated_bytes < 4 * 1024**2, (
+                f"Unexpected residual PyTorch CUDA allocation: {allocated_bytes} bytes"
+            )
+            if round1_allocated is None:
+                round1_allocated = allocated_bytes
+            else:
+                assert allocated_bytes <= round1_allocated, (
+                    f"PyTorch CUDA allocation grew across rounds: "
+                    f"{round1_allocated} -> {allocated_bytes} bytes"
+                )
+            print(
+                f"Multi-family switching round {sw_round + 1}/{args.switching_rounds}: "
+                f"allocated={allocated_bytes / (1024**2):.2f} MiB "
+                f"reserved={reserved_bytes / (1024**2):.1f} MiB "
+                f"peak={peak_mib:.1f} MiB device_used={used_mib:.1f} MiB"
+            )
         assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
     assert selectors == (mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device)
     if donor:

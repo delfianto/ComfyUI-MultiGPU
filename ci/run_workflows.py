@@ -124,55 +124,32 @@ class ComfyWorkflowRunner:
         return False
 
     def run_workflow(self, workflow_path: Path) -> bool:
-        previous_workflow = os.environ.get("MGPU_JSON_WORKFLOW")
-        previous_prompt = os.environ.get("MGPU_JSON_PROMPT")
-
-        def restore_env() -> None:
-            if previous_workflow is None:
-                os.environ.pop("MGPU_JSON_WORKFLOW", None)
-            else:
-                os.environ["MGPU_JSON_WORKFLOW"] = previous_workflow
-            if previous_prompt is None:
-                os.environ.pop("MGPU_JSON_PROMPT", None)
-            else:
-                os.environ["MGPU_JSON_PROMPT"] = previous_prompt
-
-        if workflow_path:
-            os.environ["MGPU_JSON_WORKFLOW"] = workflow_path.name
         try:
             with workflow_path.open("r", encoding="utf-8") as handle:
                 workflow = json.load(handle)
         except (OSError, json.JSONDecodeError) as exc:
             _write_stderr(f"Failed to load workflow {workflow_path}: {exc}")
-            restore_env()
             return False
 
         _write_stdout(f"Running workflow {workflow_path}")
         start = time.monotonic()
         try:
             prompt_id = self.queue_prompt(workflow)
-            os.environ["MGPU_JSON_PROMPT"] = prompt_id
         except requests.HTTPError as exc:
             _write_stderr(f"HTTP error while queueing workflow: {exc}")
-            restore_env()
             return False
         except requests.RequestException as exc:
             _write_stderr(f"Request error while queueing workflow: {exc}")
-            restore_env()
             return False
         except RuntimeError as exc:
             _write_stderr(str(exc))
-            restore_env()
             return False
 
-        try:
-            if not self.wait_for_completion(prompt_id):
-                return False
-            duration = time.monotonic() - start
-            _write_stdout(f"Workflow {workflow_path} completed in {duration:.2f}s")
-            return True
-        finally:
-            restore_env()
+        if not self.wait_for_completion(prompt_id):
+            return False
+        duration = time.monotonic() - start
+        _write_stdout(f"Workflow {workflow_path} completed in {duration:.2f}s")
+        return True
 
     def run_suite(self, workflows: Iterable[Path], fail_fast: bool) -> bool:
         self.wait_for_server()

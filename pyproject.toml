@@ -1,17 +1,15 @@
 [project]
 name = "comfyui-multigpu"
-description = "Provides a suite of custom nodes to manage multiple GPUs for ComfyUI, including advanced model offloading for both GGUF and Safetensor formats with DisTorch, and bespoke MultiGPU support for WanVideoWrapper and other custom nodes."
-version = "2.6.4"
+description = "Instance-scoped multi-GPU/CPU placement and DisTorch2 distributed layer sharding for ComfyUI 0.50+ native loaders, V3 specialty nodes, and ecosystem custom nodes."
+version = "3.0.0"
 license = {file = "LICENSE"}
 
 [project.urls]
 Repository = "https://github.com/delfianto/ComfyUI-MultiGPU"
-#  Used by Comfy Registry https://comfyregistry.org
 
 [tool.comfy]
-PublisherId = "pollockjj"
+PublisherId = "delfianto"
 DisplayName = "ComfyUI-MultiGPU"
-Icon = "https://raw.githubusercontent.com/delfianto/ComfyUI-MultiGPU/main/docs/assets/multigpu_icon.png"
 
 [dependency-groups]
 dev = ["ruff>=0.17,<0.18", "basedpyright>=1.39,<2"]
