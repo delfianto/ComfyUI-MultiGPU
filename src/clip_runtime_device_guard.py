@@ -5,6 +5,8 @@ from types import MethodType
 
 import torch
 
+from .compatibility import static_patcher
+
 
 def _guard_codec(codec, runtime_guard, allocation_guard=None):
     if getattr(codec, "_mgpu_routed", False):
@@ -65,7 +67,7 @@ def route_output(value, target=None, offload=None):
     if patcher.is_dynamic() and (
         device.type == "cpu" or (device.type == "cuda" and not _aimdo_device_ready(device))
     ):
-        patcher = patcher.get_non_dynamic_delegate()
+        patcher = static_patcher(value, patcher)
     if device != patcher.load_device:
         if device.type == "cpu":
             patcher.load_device = device
@@ -83,6 +85,8 @@ def route_output(value, target=None, offload=None):
         for attr in ("first_stage_model", "cond_stage_model", "model"):
             if getattr(value, attr, None) is original.model:
                 setattr(value, attr, patcher.model)
+        if hasattr(value, "encode_image") and hasattr(value, "load_device"):
+            value.load_device = device
         if hasattr(value, "first_stage_model"):
             value.device = device
 

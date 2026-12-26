@@ -277,6 +277,28 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(allocation("cuda:0", 4, "cpu", ""), "#cuda:0;4;cpu")
         self.assertEqual(allocation("cuda:0", 0, "cpu", "cpu,*"), "cpu,*#cuda:0")
 
+    def test_only_pristine_vision_encoders_reuse_loaded_weights(self):
+        convert = load_module("compatibility").static_patcher
+        original = SimpleNamespace(
+            model=object(),
+            cached_patcher_init=None,
+            patches={},
+            loaded_size=Mock(return_value=0),
+            get_clone_model_override=Mock(),
+            clone=Mock(),
+            get_non_dynamic_delegate=Mock(),
+        )
+        owner = SimpleNamespace(model=original.model, encode_image=Mock())
+        self.assertIs(convert(owner, original), original.clone.return_value)
+        original.clone.assert_called_once_with(
+            disable_dynamic=True, model_override=original.get_clone_model_override.return_value
+        )
+        original.patches["weight"] = True
+        self.assertIs(convert(owner, original), original.get_non_dynamic_delegate.return_value)
+        original.patches.clear()
+        original.loaded_size.return_value = 100
+        self.assertIs(convert(owner, original), original.get_non_dynamic_delegate.return_value)
+
     def test_static_output_uses_native_reload_and_preserves_other_outputs(self):
         convert = load_module("compatibility").static_output
         delegate = SimpleNamespace(model=object())

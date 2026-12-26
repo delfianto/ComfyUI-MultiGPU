@@ -98,6 +98,35 @@ Other dynamic loaders use the patcher's native `get_non_dynamic_delegate()`
 reload factory. This can read the weights a second time and requires a provider
 with reload support.
 
+### Checkpoint and model coverage
+
+Compared the installed [ComfyUI 0.50.0](https://github.com/Comfy-Org/ComfyUI/releases/tag/v0.50.0)
+with [upstream 42fcf29](https://github.com/Comfy-Org/ComfyUI/tree/42fcf290e59d10fc02f0ffeda9a2be8232402b88).
+The two copies of `comfy/sd.py` and `comfy/supported_models.py` matched byte
+for byte. The upstream differences in `nodes.py` and `comfy_extras` did not
+add a model loader. The installed CPU audit compares required inputs, type
+and weight dtype choices and output order for both wrappers of ten core loaders.
+
+| Scope | Coverage and remaining work |
+| --- | --- |
+| Diffusion models and CLIP | UNET, single through quadruple CLIP, CLIP Vision and VAE loaders inherit native schemas. Single CLIP includes FLUX.3, MiniMax, Krea2, MOSS Image, Fibo2, PAN2 and YuE2. This checks registration and selectors. Individual weights still need execution tests. |
+| Checkpoints | Advanced nodes use `comfy.sd.load_checkpoint_guess_config` for conversion, dtype, tokenizer metadata, model detection and reload factories. Simple, image-only and unCLIP loaders expose standard and DisTorch2 wrappers. |
+| Audio and video | Native LTXAVTextEncoderLoader, LTXVAudioVAELoader and AudioEncoderLoader have no dedicated wrappers. Use core device selectors for compatible CLIP and VAE outputs. Separate audio encoder outputs need their own placement tests. |
+| Specialty models | Native ModelPatchLoader, LatentUpscaleModelLoader, UpscaleModelLoader, FrameInterpolationModelLoader, OpticalFlowLoader, LoadDA3Model, LoadMoGeModel, LoadBackgroundRemovalModel and SAM3DBody_Loader use specialized objects. They have no dedicated MultiGPU wrappers. |
+| Adapters and legacy nodes | Core LoRA nodes consume existing patchers. The legacy config-file CheckpointLoader, GLIGEN, hypernetwork, PhotoMaker and style loaders remain outside the advanced loader. |
+
+On the isolated RTX 4080, DreamShaper v8 and SDXL Base 1.0 matched native
+CLIP embeddings and VAE decoding under Torch’s default tolerances. Fixed,
+mixed and CPU placement checks passed. All four vision checkpoint wrappers
+preserved the output order with an absent vision component. A checkpoint
+with embedded vision weights remains untested. Standalone CLIP Vision H
+embedding cosine similarity exceeded 0.999999 on CUDA, a 0.5 GiB CPU split
+and CPU alone. The static vision path uses core's clone API only for fresh,
+unpatched encoders without a reload factory.
+
+Use `--checkpoint PATH` for a complete SD 1.x or SDXL checkpoint and
+`--vision PATH` for CLIP Vision H with `--cpu-donor --aimdo` in the API audit.
+
 ### Scope of core integrations
 
 Fixed placement belongs to a patcher instance. The core `ON_CLONE`
@@ -644,9 +673,9 @@ available; update failures retain the existing configured fallback policy.
 - Advanced checkpoint loading uses `quant_config`, passes the inference and
   VAE devices, preserves explicit offload options and disk-backed weight metadata,
   and follows core's direct-GPU loading behavior.
-- The advanced loader reads the checkpoint once and registers reload factories
-  that capture component placement and allocation. It no longer intercepts core
-  globally or identifies checkpoints by their parameter count. Reloads load only
+- The earlier advanced loader read the checkpoint once and registered reload factories
+  that captured component placement and allocation. The current implementation uses core
+  checkpoint loading as described in the current coverage section. Reloads load only
   the requested component and accept core's `disable_dynamic` argument.
 - DisTorch follows core's deterministic dependency order and pin-budget requests.
   `model_patches_to` is no longer treated as a model-list API. Checkpoint ejection

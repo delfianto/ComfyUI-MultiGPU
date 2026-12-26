@@ -54,13 +54,17 @@ def main():
         nargs=2,
         help="Two overlapping H3 LoRAs for automatic CPU offload and restoration",
     )
+    parser.add_argument(
+        "--checkpoint", type=Path, help="Complete SD 1.x or SDXL checkpoint for component parity"
+    )
+    parser.add_argument("--vision", type=Path, help="CLIP Vision H weights for embedding parity")
     args = parser.parse_args()
     if args.h3_loras and not args.h3_unet:
         parser.error("--h3-loras requires --h3-unet")
     if args.aimdo and not args.cpu_donor:
         parser.error("--aimdo requires --cpu-donor")
-    if (args.h3_audio or args.h3_unet) and not args.aimdo:
-        parser.error("MiniMax checks require --aimdo and --cpu-donor")
+    if (args.h3_audio or args.h3_unet or args.checkpoint or args.vision) and not args.aimdo:
+        parser.error("Model checks require --aimdo and --cpu-donor")
     donor = "cuda:1" if args.dual_gpu else "cpu" if args.cpu_donor else None
     if donor:
         check_transfers(2 if args.dual_gpu else 1)
@@ -172,6 +176,41 @@ def main():
         schema = node.INPUT_TYPES()
         assert schema["required"], name
         assert callable(getattr(node, node.FUNCTION)), name
+    # Compare live schemas instead of maintaining another family allow-list.
+    registry = nodes.NODE_CLASS_MAPPINGS
+    for name in (
+        "UNETLoader",
+        "CLIPLoader",
+        "DualCLIPLoader",
+        "TripleCLIPLoader",
+        "QuadrupleCLIPLoader",
+        "CLIPVisionLoader",
+        "VAELoader",
+        "CheckpointLoaderSimple",
+        "ImageOnlyCheckpointLoader",
+        "unCLIPCheckpointLoader",
+    ):
+        if name not in registry:
+            continue
+        source = registry[name]
+        schema = source.INPUT_TYPES()["required"]
+        for suffix in ("MultiGPU", "DisTorch2MultiGPU"):
+            wrapper = registry[name + suffix]
+            assert wrapper.RETURN_TYPES == source.RETURN_TYPES, name
+            inputs = wrapper.INPUT_TYPES()["required"]
+            assert inputs.keys() == schema.keys(), name
+            for field in ("type", "weight_dtype"):
+                if field in schema:
+                    assert inputs[field][0] == schema[field][0], (name, field)
+        print(f"Native schema matched both wrappers for {name}")
+    assert {
+        "model_options",
+        "te_model_options",
+        "output_model",
+        "output_clip",
+        "output_vae",
+        "disable_dynamic",
+    } <= inspect.signature(comfy.sd.load_checkpoint_guess_config).parameters.keys()
     implementation = next(
         module
         for name, module in tuple(sys.modules.items())
@@ -294,12 +333,18 @@ def main():
     if args.aimdo:
         assert implementation._aimdo_device_ready(torch.device("cuda:0")) is True
         with torch.inference_mode():
+            if args.checkpoint:
+                check_checkpoint(args.checkpoint, nodes, folder_paths, mm)
+            if args.vision:
+                check_vision(args.vision, nodes, folder_paths, mm)
             if args.h3_audio:
                 check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
             if args.h3_unet:
                 check_quantized(args.h3_unet, nodes, folder_paths, mm)
                 if args.h3_loras:
                     check_auto_loras(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
+        # Match the executor cleanup before AIMDO is torn down at process exit.
+        mm.reset_cast_buffers()
         assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
     assert selectors == (mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device)
     if donor:
@@ -387,6 +432,83 @@ def register_weight(path, category, folder_paths):
     folder_paths.add_model_folder_path(category, str(path.parent), is_default=True)
     assert Path(folder_paths.get_full_path_or_raise(category, path.name)).resolve() == path
     return path.name
+
+
+def check_checkpoint(path, nodes, folder_paths, mm):
+    """Compare a complete SD 1.x or SDXL checkpoint with the native loader."""
+    import gc
+
+    import torch
+
+    name = register_weight(path, "checkpoints", folder_paths)
+    registry = nodes.NODE_CLASS_MAPPINGS
+    gpu = "cuda:0"
+
+    def probe(values):
+        model, clip, vae = values
+        assert all(p.cached_patcher_init for p in (model, clip.patcher, vae.patcher))
+        tokens = clip.encode_from_tokens(clip.tokenize("blue vase"), return_pooled=False).cpu()
+        pixels = vae.decode(torch.zeros(1, 4, 8, 8)).cpu()
+        assert torch.isfinite(tokens).all() and torch.isfinite(pixels).all()
+        mm.load_models_gpu([model])
+        return tokens, pixels
+
+    try:
+        reference = probe(registry["CheckpointLoaderSimple"]().load_checkpoint(name))
+        mm.unload_all_models()
+        standard = registry["CheckpointLoaderAdvancedMultiGPU"]()
+        torch.testing.assert_close(probe(standard.load_checkpoint(name, gpu, gpu, gpu)), reference)
+        mm.unload_all_models()
+        fixed = registry["CheckpointLoaderAdvancedDisTorch2MultiGPU"]()
+        values = fixed.load_checkpoint(
+            name,
+            gpu,
+            0.5,
+            "cpu",
+            gpu,
+            0.1,
+            "cpu",
+            "cpu",
+            clip_expert_mode_allocations="auto",
+            eject_models=False,
+        )
+        probe(values)
+        model, clip, vae = values
+        assert not model.is_dynamic() and clip.patcher.is_dynamic()
+        assert vae.device.type == "cpu"
+        assert {p.device.type for p in model.model.parameters()} == {"cuda", "cpu"}
+        print("Native checkpoint parity and independent placement passed")
+    finally:
+        mm.unload_all_models()
+        gc.collect()
+
+
+def check_vision(path, nodes, folder_paths, mm):
+    """Test vision encoders without a core reload factory."""
+    import torch
+
+    name = register_weight(path, "clip_vision", folder_paths)
+    loader = nodes.NODE_CLASS_MAPPINGS["CLIPVisionLoaderDisTorch2MultiGPU"]()
+    reference = None
+    for device, budget in (("cuda:0", 0.0), ("cuda:0", 0.5), ("cpu", 0.0)):
+        try:
+            (vision,) = loader.override(
+                clip_name=name,
+                device=device,
+                virtual_vram_gb=budget,
+                donor_device="cpu",
+                eject_models=False,
+            )
+            assert vision.load_device == vision.patcher.load_device == torch.device(device)
+            embedding = vision.encode_image(torch.zeros(1, 224, 224, 3)).image_embeds.cpu().float()
+            assert torch.isfinite(embedding).all()
+            if reference is None:
+                reference = embedding
+            else:
+                assert torch.nn.functional.cosine_similarity(reference, embedding).item() > 0.99
+        finally:
+            mm.unload_all_models()
+    print("CLIP Vision dynamic, fixed and CPU embeddings passed")
 
 
 def check_audio(path, nodes, folder_paths, mm, mp):

@@ -4,6 +4,8 @@ The `CheckpointLoaderAdvancedMultiGPU` node is used to load checkpoint models (c
 
 This node automatically detects models located in the `ComfyUI/models/checkpoints` folder, and it will also read models from additional paths configured in the `extra_model_paths.yaml` file. Sometimes, you may need to **refresh the ComfyUI interface** to allow it to read the model files from the corresponding folder.
 
+ComfyUI performs model detection, precision selection and loading. Different VAE placement or separate model and CLIP loading policies can require a second component-only pass.
+
 ## Inputs
 
 | Parameter | Data Type | Description |

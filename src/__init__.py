@@ -464,6 +464,17 @@ NODE_CLASS_MAPPINGS = {
     "UNetLoaderLP": UNetLoaderLP,
 }
 
+
+# These checkpoint variants also return vision components. Preserve the exact
+# core output order. Only the diffusion model gets fixed placement.
+for checkpoint_id in ("ImageOnlyCheckpointLoader", "unCLIPCheckpointLoader"):
+    checkpoint_loader = GLOBAL_NODE_CLASS_MAPPINGS.get(checkpoint_id)
+    if checkpoint_loader is not None:
+        NODE_CLASS_MAPPINGS[checkpoint_id + "MultiGPU"] = override_class(checkpoint_loader)
+        NODE_CLASS_MAPPINGS[checkpoint_id + "DisTorch2MultiGPU"] = (
+            override_class_with_distorch_safetensor_v2(checkpoint_loader)
+        )
+
 NODE_CLASS_MAPPINGS["UNETLoaderMultiGPU"] = override_class(GLOBAL_NODE_CLASS_MAPPINGS["UNETLoader"])
 NODE_CLASS_MAPPINGS["VAELoaderMultiGPU"] = override_class(GLOBAL_NODE_CLASS_MAPPINGS["VAELoader"])
 NODE_CLASS_MAPPINGS["CLIPLoaderMultiGPU"] = override_class_clip(

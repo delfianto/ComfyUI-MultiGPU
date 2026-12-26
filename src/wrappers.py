@@ -151,13 +151,9 @@ def _create_distorch_safetensor_v2_override(
                     clean_kwargs["disable_dynamic"] = True
                 out = static_output((yield fn, args, clean_kwargs))
 
-                model_to_check = None
-                if hasattr(out[0], "model"):
-                    model_to_check = out[0]
-                elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
-                    model_to_check = out[0].patcher
+                model_to_check = getattr(out[0], "patcher", out[0])
 
-                if model_to_check:
+                if hasattr(model_to_check, "model"):
                     model_to_check._distorch_v2_meta = {
                         "full_allocation": full_allocation,
                         "eject_models": eject_models,

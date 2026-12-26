@@ -31,6 +31,18 @@ archived; this personal fork is maintained for my own setup. Read the
 
 What is DisTorch? Standing for "distributed torch", the DisTorch nodes in this custom_node provide a way of moving the static parts of your main image generation model known as the `UNet` off your main compute card to somewhere slower, but one that is not taking up space that could be better used for longer videos or more concurrent images. By selecting one or more donor devices - main CPU DRAM or another cuda/xps device's VRAM - you can select how much of the model is loaded on that device instead of your main `compute` card. Just set how much VRAM you want to free up, and DisTorch handles the rest.
 
+### Advanced checkpoints
+
+Choose the model, CLIP and VAE devices independently. The advanced nodes use
+ComfyUI’s native checkpoint loader. Compatible settings take one pass. A separate
+VAE device or different dynamic and fixed policies for the model and CLIP can
+require a second pass for the affected components. Native placeholder VAEs and
+missing text encoders are preserved.
+
+For a checkpoint with CLIP Vision outputs, use the image-only or unCLIP loader
+matching your workflow. DisTorch2 splits the diffusion model. Vision, text and
+VAE outputs retain the native checkpoint format. See [coverage and limits](MAINTENANCE.md#checkpoint-and-model-coverage).
+
 ### Automatic placement
 
 Set `donor_device` to `cpu` and enter `auto` in `expert_mode_allocations`.
