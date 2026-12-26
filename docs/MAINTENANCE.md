@@ -70,7 +70,7 @@ registry contract. Dynamic logger methods use an explicit `Any` boundary.
 DisTorch uses the core VRAM state and full-load override to select the weight
 budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
 The regression suite covers all four scheduling branches and forced full loads.
-All 65 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 67 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -124,15 +124,18 @@ CLIP head separation preserves all five fields of each core loading record.
 CLIP-L produced finite 77 by 768 embeddings in dynamic mode and with a
 0.1 GiB CPU donor.
 
-The opt-in `auto` setting uses native low-VRAM scheduling with a CPU donor.
-The automatic patcher skips CUDA host registration for AIMDO file slices,
-including packed tensor data. Ordinary host allocations retain core pinning.
-On the RTX 4080 a 4 GiB inference request left about 5 GiB free with the
-19.53 GiB FL2VA model loaded. The test compared two packed layers before,
-during and after stacking two LoRAs. Removing the adapters restored both
-base outputs. The same checks passed with a fixed 12 GiB CPU allocation.
-Automatic and fixed modes can produce different patched values because
-CPU-offloaded weights can receive adapters at execution time in native mode.
+Automatic placement now uses the loader’s native patcher. Earlier versions
+forced a static patcher and overrode host pinning for file-backed tensors.
+ComfyUI now owns both decisions. Only explicit splits request static loading.
+The deep traversal fallback is limited to nesting beyond 200 levels.
+
+On the isolated RTX 4080, a MiniMax H3 FL2VA INT8 probe with two stacked
+adapters at 0.65, a 4 GiB inference request and 32 BF16 input rows per layer
+produced identical output bytes on all 200 selected packed layers for stock
+ComfyUI and automatic placement. Warm passes took about 0.52 and 0.53 seconds
+respectively. The prior static automatic path took 1.03 seconds and a fixed
+12 GiB CPU allocation with native LoRA application took 1.18 seconds. These
+timings cover independent layer calls and exclude full video sampling.
 
 Run these checks from the fork with the ComfyUI environment. Use the
 CPU donor option for one GPU and the dual GPU option for two idle cards.
@@ -293,8 +296,8 @@ Upstream PR #183 installed the nonrecursive `_load_list` guard only inside the
 standard MultiGPU CLIP wrappers. DisTorch2 with an empty allocation string keeps
 DynamicVRAM enabled and could reach the unguarded loader when those wrappers
 had never run. The fork now installs the guard once during custom-node startup;
-per-node installation is removed. Ordinary small graphs and non-dynamic calls
-still delegate to core.
+per-node installation is removed. Wide, shallow graphs and non-dynamic calls
+delegate to core.
 
 The fallback now checks descendant parameters even when a parent has no direct
 parameters, matching ComfyUI 0.39.0. This prevents a cast-enabled parent from

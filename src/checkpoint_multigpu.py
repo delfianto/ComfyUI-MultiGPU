@@ -1,4 +1,3 @@
-import hashlib
 import logging
 from typing import Any
 
@@ -11,6 +10,7 @@ import comfy.utils
 import torch
 from comfy.sd import CLIP, VAE
 
+from .compatibility import fixed_allocation
 from .device_utils import get_device_list, soft_empty_cache_multigpu
 from .distorch_2 import register_patched_safetensor_modelpatcher
 from .lora_policy import lora_mode_input
@@ -402,26 +402,17 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
             "vae_device": vae_device,
         }
 
-        unet_vram_str = ""
-        if unet_virtual_vram_gb > 0:
-            unet_vram_str = f"{unet_compute_device};{unet_virtual_vram_gb};{unet_donor_device}"
-        elif unet_expert_mode_allocations:
-            unet_vram_str = unet_compute_device
-        unet_alloc = (
-            f"{unet_expert_mode_allocations}#{unet_vram_str}"
-            if unet_expert_mode_allocations or unet_vram_str
-            else ""
+        unet_alloc = fixed_allocation(
+            unet_compute_device,
+            unet_virtual_vram_gb,
+            unet_donor_device,
+            unet_expert_mode_allocations,
         )
-
-        clip_vram_str = ""
-        if clip_virtual_vram_gb > 0:
-            clip_vram_str = f"{clip_compute_device};{clip_virtual_vram_gb};{clip_donor_device}"
-        elif clip_expert_mode_allocations:
-            clip_vram_str = clip_compute_device
-        clip_alloc = (
-            f"{clip_expert_mode_allocations}#{clip_vram_str}"
-            if clip_expert_mode_allocations or clip_vram_str
-            else ""
+        clip_alloc = fixed_allocation(
+            clip_compute_device,
+            clip_virtual_vram_gb,
+            clip_donor_device,
+            clip_expert_mode_allocations,
         )
 
         distorch_config = {
@@ -430,12 +421,6 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
             "high_precision_loras": high_precision_loras,
             "lora_mode": lora_mode,
             "eject_models": eject_models,
-            "unet_settings": hashlib.sha256(
-                f"{unet_alloc}{high_precision_loras}{lora_mode}".encode()
-            ).hexdigest(),
-            "clip_settings": hashlib.sha256(
-                f"{clip_alloc}{high_precision_loras}{lora_mode}".encode()
-            ).hexdigest(),
         }
 
         return load_checkpoint_with_placement(ckpt_path, device_config, distorch_config)

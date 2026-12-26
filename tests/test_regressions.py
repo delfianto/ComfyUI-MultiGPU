@@ -254,17 +254,12 @@ class ClipTests(unittest.TestCase):
 
 
 class CompatibilityTests(unittest.TestCase):
-    def test_auto_pins_ordinary_memory_and_skips_mapped_packed_and_plain_weights(self):
-        mod = load_module("compatibility")
-        pin = Mock()
-        base = type("Base", (), {"model": None, "pin_weight_to_device": pin})
-        mapped = torch.zeros(2)
-        setattr(mapped.untyped_storage(), "_comfy_tensor_file_slice", object())
-        weights = [mapped, SimpleNamespace(_qdata=mapped), torch.ones(2)]
-        auto = mod.automatic_patcher(base, lambda model, key: (weights[key], None, None))()
-        for index in range(3):
-            auto.pin_weight_to_device(index)
-        pin.assert_called_once_with(2)
+    def test_auto_and_empty_allocations_leave_placement_to_core(self):
+        allocation = load_module("compatibility").fixed_allocation
+        self.assertEqual(allocation("cuda:0", 12, "cpu", " AUTO "), "")
+        self.assertEqual(allocation("cuda:0", 0, "cpu", ""), "")
+        self.assertEqual(allocation("cuda:0", 4, "cpu", ""), "#cuda:0;4;cpu")
+        self.assertEqual(allocation("cuda:0", 0, "cpu", "cpu,*"), "cpu,*#cuda:0")
 
     @staticmethod
     def model(allocation=None, patches=()):

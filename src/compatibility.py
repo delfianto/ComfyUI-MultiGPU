@@ -1,32 +1,27 @@
 """Small compatibility decisions kept separate from ComfyUI startup patches."""
 
 from contextlib import contextmanager
-from functools import cache, wraps
+from functools import wraps
 
 
-@cache
-def automatic_patcher(base, get_key_weight):
-    """Use core loading and eviction, skipping CUDA registration of mapped slices."""
-
-    class AutomaticPatcher(base):
-        def pin_weight_to_device(self, key):
-            weight, _, _ = get_key_weight(self.model, key)
-            packed = getattr(weight, "_qdata", weight)
-            if hasattr(packed.untyped_storage(), "_comfy_tensor_file_slice"):
-                return
-            return super().pin_weight_to_device(key)
-
-    return AutomaticPatcher
+def fixed_allocation(device, budget, donor, expert):
+    """An empty allocation leaves the loader and core patcher untouched."""
+    expert = (expert or "").strip()
+    if expert.lower() == "auto":
+        if donor != "cpu":
+            raise ValueError("Automatic offload requires a CPU donor")
+        return ""
+    if budget > 0:
+        return f"{expert}#{device};{budget};{donor}"
+    return f"{expert}#{device}" if expert else ""
 
 
 @contextmanager
-def legacy_patcher_for_distorch(model_patcher, enabled: bool, automatic=False):
+def legacy_patcher_for_distorch(model_patcher, enabled: bool):
     if not enabled:
         yield
         return
     target = model_patcher.ModelPatcher
-    if automatic and hasattr(target, "pin_weight_to_device"):
-        target = automatic_patcher(target, model_patcher.get_key_weight)
     if model_patcher.CoreModelPatcher is target:
         yield
         return

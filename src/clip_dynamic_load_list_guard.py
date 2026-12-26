@@ -8,7 +8,6 @@ from comfy.model_patcher import QuantizedTensor, get_key_weight, low_vram_patch_
 logger: Any = logging.getLogger("MultiGPU")
 
 _PATCH_MARKER = "_mgpu_issue21_clip_dynamic_load_list_guard"
-_MODULE_THRESHOLD = 200
 _DEPTH_THRESHOLD = 200
 
 
@@ -59,8 +58,6 @@ def _iter_named_parameters_nonrecursive(module):
 def _graph_requires_guard(module):
     stack = [(module, 0)]
     seen = set()
-    module_count = 0
-    max_depth = 0
 
     while stack:
         current, depth = stack.pop()
@@ -68,9 +65,7 @@ def _graph_requires_guard(module):
         if current_id in seen:
             continue
         seen.add(current_id)
-        module_count += 1
-        max_depth = max(max_depth, depth)
-        if module_count > _MODULE_THRESHOLD or max_depth > _DEPTH_THRESHOLD:
+        if depth > _DEPTH_THRESHOLD:
             return True
         for child in current._modules.values():
             if child is not None:

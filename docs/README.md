@@ -31,17 +31,18 @@ archived; this personal fork is maintained for my own setup. Read the
 
 What is DisTorch? Standing for "distributed torch", the DisTorch nodes in this custom_node provide a way of moving the static parts of your main image generation model known as the `UNet` off your main compute card to somewhere slower, but one that is not taking up space that could be better used for longer videos or more concurrent images. By selecting one or more donor devices - main CPU DRAM or another cuda/xps device's VRAM - you can select how much of the model is loaded on that device instead of your main `compute` card. Just set how much VRAM you want to free up, and DisTorch handles the rest.
 
-### Automatic CPU offload
+### Automatic placement
 
-For `UNETLoaderDisTorch2MultiGPU`, select the compute GPU, set
-`donor_device` to `cpu` and enter `auto` in `expert_mode_allocations`.
-ComfyUI uses its low-VRAM loader to fit weights around the inference budget.
-This mode overrides the virtual VRAM slider and ejection toggle. The placement
-can change between loads. Use a fixed split for predictable placement.
-Automatic mode requires a loader with CPU offload enabled.
+Set `donor_device` to `cpu` and enter `auto` in `expert_mode_allocations`.
+This gives ComfyUI control of loading, patching, memory budgeting and eviction.
+It uses Dynamic VRAM when supported by the loader, device and runtime. Otherwise
+ComfyUI selects its usual fallback. The slider, ejection toggle and fixed-split
+LoRA policy have no effect in this mode. Leaving the expert field empty with
+zero virtual VRAM also keeps the original loader.
 
-Leave the expert field empty and set virtual VRAM to zero to keep the default
-ComfyUI patcher, including DynamicVRAM when available.
+Advanced checkpoints accept `auto` separately for UNet and CLIP. Use a fixed
+split if you require a particular donor budget. Existing positive budgets with
+an empty expert field still select fixed placement.
 
 ### LoRA application
 

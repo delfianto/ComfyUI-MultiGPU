@@ -13,7 +13,7 @@ This node automatically detects models located in the `ComfyUI/models/clip` fold
 | `device` | `STRING` | Target device for text encoder compute operations (e.g., 'cuda:0', 'cuda:1', 'cpu'). Selected from available devices on your system. |
 | `virtual_vram_gb` | `FLOAT` | Amount of virtual VRAM in gigabytes to allocate for distributed tensor management (default: 4.0, range: 0.0-128.0). |
 | `donor_device` | `STRING` | Device to donate VRAM from when allocating virtual memory (default: 'cpu'). |
-| `expert_mode_allocations` | `STRING` | Advanced allocation string for expert users to manually specify device/ratio distributions (e.g., 'cuda:0,50%;cpu,*'). |
+| `expert_mode_allocations` | `STRING` | Advanced allocation string for expert users to manually specify device/ratio distributions (e.g., 'cuda:0,50%;cpu,*'). Use `auto` with a CPU donor to let ComfyUI manage placement and Dynamic VRAM when supported. |
 | `lora_mode` | `COMBO` | Fixed splits only. Use `merged` (default) at load, `runtime` on eligible layers during execution, or `auto` for runtime patches on packed ComfyUI and FP8 base weights. Choose `native` to merge on compute and apply compatible donor patches at runtime. |
 | `eject_models` | `BOOLEAN` | Whether to unload ALL models from the target device before loading this model, enabling deterministic model eviction for testing and memory management (default: false for CLIP loaders). |
 

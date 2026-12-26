@@ -16,8 +16,8 @@ This node automatically detects models located in the `ComfyUI/models/checkpoint
 | `clip_virtual_vram_gb` | `FLOAT` | Amount of virtual VRAM in gigabytes for CLIP component distributed allocation (default: 2.0, range: 0.0-128.0). |
 | `clip_donor_device` | `STRING` | Device to donate VRAM from when allocating CLIP virtual memory (default: 'cpu'). |
 | `vae_device` | `STRING` | Target device for the VAE component (e.g., 'cuda:0', 'cuda:1', 'cpu'). |
-| `unet_expert_mode_allocations` | `STRING` | Advanced UNet allocation string for expert device/ratio distributions. |
-| `clip_expert_mode_allocations` | `STRING` | Advanced CLIP allocation string for expert device/ratio distributions. |
+| `unet_expert_mode_allocations` | `STRING` | Advanced UNet allocation string for expert device/ratio distributions. Use `auto` with a CPU donor to let ComfyUI manage placement and Dynamic VRAM when supported. |
+| `clip_expert_mode_allocations` | `STRING` | Advanced CLIP allocation string for expert device/ratio distributions. Use `auto` with a CPU donor to let ComfyUI manage placement and Dynamic VRAM when supported. |
 | `lora_mode` | `COMBO` | Fixed splits only. Use `merged` (default) at load, `runtime` on eligible layers during execution, or `auto` for runtime patches on packed ComfyUI and FP8 base weights. Choose `native` to merge on compute and apply compatible donor patches at runtime. |
 | `high_precision_loras` | `BOOLEAN` | Whether to use high-precision LoRA patches (default: true). |
 

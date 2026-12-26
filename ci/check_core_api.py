@@ -463,6 +463,7 @@ def check_auto_loras(path, adapters, nodes, folder_paths, mm):
         expert_mode_allocations="auto",
     )
     assert not getattr(base, "_distorch_v2_meta", None)
+    assert base.is_dynamic(), "Automatic H3 placement must retain AIMDO"
 
     def add(model, adapter):
         data = comfy.utils.load_torch_file(str(adapter.resolve(strict=True)), safe_load=True)

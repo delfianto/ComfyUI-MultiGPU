@@ -78,6 +78,13 @@ class DynamicLoadingTests(unittest.TestCase):
                 patcher, for_dynamic=dynamic, default_device="cpu", modules=selected
             )
 
+    def test_wide_shallow_graph_uses_core_loading(self):
+        model = torch.nn.ModuleList([torch.nn.Linear(1, 1) for _ in range(512)])
+        self.guard.register_clip_dynamic_load_list_guard()
+        patcher = SimpleNamespace(model=model, patches={})
+        self.patcher._load_list(patcher, for_dynamic=True)
+        self.native.assert_called_once_with(patcher, for_dynamic=True, default_device=None)
+
     def test_deep_filter_skips_unselected_parent_before_dtype_change(self):
         model, leaf = self.deep_model()
         model.weight = torch.nn.Parameter(torch.ones(1))

@@ -161,6 +161,20 @@ class CheckpointAPITests(unittest.TestCase):
         self.assertEqual(out[0].offload_device, torch.device("cuda:0"))
         self.management.load_models_gpu.assert_called_once_with([out[0]], force_full_load=True)
 
+    def test_auto_checkpoint_components_use_core_independently(self):
+        loader = self.loader.CheckpointLoaderAdvancedDisTorch2MultiGPU()
+        with (
+            patch.object(sys.modules["folder_paths"], "get_full_path", create=True),
+            patch.object(self.loader, "load_checkpoint_with_placement") as load,
+        ):
+            for unet, clip in (("auto", ""), ("", "auto"), ("auto", "auto")):
+                loader.load_checkpoint(
+                    "checkpoint", "cuda:0", 4, "cpu", "cuda:0", 2, "cpu", "cpu", unet, clip
+                )
+                config = load.call_args.args[2]
+                self.assertEqual(config["unet_allocation"], "" if unet else "#cuda:0;4;cpu")
+                self.assertEqual(config["clip_allocation"], "" if clip else "#cuda:0;2;cpu")
+
     def test_checkpoint_ejection_toggle_reaches_distributed_metadata(self):
         for eject in (False, True):
             model, _, _ = self.loader.load_checkpoint_with_placement(

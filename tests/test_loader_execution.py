@@ -312,10 +312,10 @@ class LoaderExecutionTests(unittest.TestCase):
 
     def test_auto_uses_native_budget_without_installing_hooks(self):
         def load(_self):
-            self.assertIs(self.patcher.CoreModelPatcher, self.legacy)
+            self.assertIs(self.patcher.CoreModelPatcher, self.core)
             return (
                 SimpleNamespace(
-                    model=SimpleNamespace(), offload_device="cpu", is_dynamic=lambda: False
+                    model=SimpleNamespace(), offload_device="cpu", is_dynamic=lambda: True
                 ),
             )
 
@@ -339,8 +339,9 @@ class LoaderExecutionTests(unittest.TestCase):
 
         node = self.node("override_class_with_distorch_safetensor_v2", load)
         node.override(compute_device="cuda:0", virtual_vram_gb=0)
+        node.override(compute_device="cuda:0", expert_mode_allocations="auto")
         node.override(compute_device="cuda:0", virtual_vram_gb=1)
-        self.assertEqual(calls, [False, True])
+        self.assertEqual(calls, [False, False, True])
         self.registration.assert_called_once()
         self.assert_restored()
 

@@ -8,7 +8,7 @@ import inspect
 import logging
 from typing import Any
 
-from .compatibility import legacy_patcher_for_distorch
+from .compatibility import fixed_allocation, legacy_patcher_for_distorch
 from .device_utils import get_device_list
 from .loader_execution import adapt_loader_execution
 from .lora_policy import MODES, lora_mode_input
@@ -59,7 +59,7 @@ def _create_distorch_safetensor_v2_override(
                 {
                     "multiline": False,
                     "default": "",
-                    "tooltip": "Use auto for native CPU offload based on free VRAM. Overrides virtual VRAM and ejection.",
+                    "tooltip": "Use auto with a CPU donor for ComfyUI placement, including Dynamic VRAM when available. Overrides the fixed split and LoRA policy.",
                 },
             )
             inputs["optional"]["eject_models"] = ("BOOLEAN", {"default": eject_models_default})
@@ -138,28 +138,20 @@ def _create_distorch_safetensor_v2_override(
 
                 if lora_mode not in MODES:
                     raise ValueError(f"Unknown LoRA mode {lora_mode!r}")
-                automatic = (expert_mode_allocations or "").strip().lower() == "auto"
-                if automatic and donor_device != "cpu":
-                    raise ValueError("Automatic offload requires a CPU donor")
-                full_allocation = ""
-                if not automatic and (virtual_vram_gb > 0 or expert_mode_allocations):
-                    target = device_value if device_value is not None else original_device
-                    vram_string = str(target)
-                    if virtual_vram_gb > 0:
-                        vram_string = f"{target};{virtual_vram_gb};{donor_device}"
-                    full_allocation = f"{expert_mode_allocations}#{vram_string}"
-
+                target = device_value if device_value is not None else original_device
+                full_allocation = fixed_allocation(
+                    target, virtual_vram_gb, donor_device, expert_mode_allocations
+                )
                 fn = getattr(super(), cls.FUNCTION)
+                if not full_allocation:
+                    # Core selects Dynamic VRAM or its own fallback for this loader.
+                    return (yield fn, args, clean_kwargs)
+
                 import comfy.model_patcher
 
-                # Automatic mode uses the core low-VRAM patcher end to end.
-                # It needs neither a fixed placement nor DisTorch scheduler hooks.
-                legacy = automatic or bool(full_allocation)
-                if legacy and native_switch:
+                if native_switch:
                     clean_kwargs["disable_dynamic"] = True
-                with legacy_patcher_for_distorch(
-                    comfy.model_patcher, legacy and not native_switch, automatic=automatic
-                ):
+                with legacy_patcher_for_distorch(comfy.model_patcher, not native_switch):
                     out = yield fn, args, clean_kwargs
 
                 model_to_check = None
@@ -168,20 +160,7 @@ def _create_distorch_safetensor_v2_override(
                 elif hasattr(out[0], "patcher") and hasattr(out[0].patcher, "model"):
                     model_to_check = out[0].patcher
 
-                if automatic:
-                    if (
-                        model_to_check is None
-                        or not callable(getattr(model_to_check, "is_dynamic", None))
-                        or model_to_check.is_dynamic()
-                        or str(getattr(model_to_check, "offload_device", None)) != "cpu"
-                    ):
-                        raise ValueError(
-                            "This loader or VRAM mode cannot provide native CPU offload"
-                        )
-                    logger.info("[MultiGPU] ComfyUI manages the CPU offload budget")
-                    return out
-
-                if model_to_check and full_allocation:
+                if model_to_check:
                     model_to_check._distorch_v2_meta = {
                         "full_allocation": full_allocation,
                         "eject_models": eject_models,
