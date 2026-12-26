@@ -55,6 +55,7 @@ Keep only one MultiGPU checkout in `custom_nodes/` so duplicate node names or le
 - [Architecture deep dive](docs/architecture.md): how this fork layers onto ComfyUI 0.50 without global monkey-patching, with Mermaid diagrams of the subpackage topology, async execution scopes, instance routing, DisTorch2 layer planning, and ecosystem provider patterns.
 - [Usage guide and node catalog](docs/README.md): DisTorch2 allocation syntax, LoRA modes, and the full node index linked to in-app `docs/web/docs/` help pages.
 - [Maintenance and validation](docs/maintenance.md): hardware test matrix, verified model families, development checks, and upstream issue resolutions.
+- [Hardware and platform quirks](docs/quirks.md): OCuLink eGPU (`Minisforum DEG1`) PCIe Gen 3/4 tuning, AMD AM5 `iommu=pt`, CachyOS/Linux `99-egpu-oculink-pm.rules` udev persistence, and non-P2P dual-GPU behavior.
 - [Example workflows](docs/example_workflows/README.md): clean reference canvases and API templates for modern ComfyUI 0.50 pipelines.
 
 ## Credits and license

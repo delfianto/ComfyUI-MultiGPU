@@ -1,6 +1,6 @@
 # ComfyUI-MultiGPU Usage and Node Reference
 
-[Main README](../README.md) · [Architecture deep dive](architecture.md) · [Maintenance and validation](maintenance.md) · [Example workflows](example_workflows/README.md)
+[Main README](../README.md) · [Architecture deep dive](architecture.md) · [Maintenance and validation](maintenance.md) · [Hardware quirks](quirks.md) · [Example workflows](example_workflows/README.md)
 
 ComfyUI-MultiGPU adds explicit GPU/CPU placement and **DisTorch2** distributed layer storage to ComfyUI 0.50+ loaders and ecosystem custom nodes. Workflow steps still execute sequentially, while keeping heavy diffusion transformers, VLM/CLIP text encoders, VAEs, upscalers, and auxiliary detectors distributed across your available GPUs and host RAM so you avoid repeated model thrashing and maximize free VRAM for latent computation.
 

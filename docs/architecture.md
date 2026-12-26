@@ -1,6 +1,6 @@
 # ComfyUI-MultiGPU Architecture
 
-[Main README](../README.md) · [Usage and node catalog](README.md) · [Maintenance and validation](maintenance.md)
+[Main README](../README.md) · [Usage and node catalog](README.md) · [Maintenance and validation](maintenance.md) · [Hardware quirks](quirks.md)
 
 This document explains the internal design of this fork: what changed from the archived upstream implementation, how placement and distributed memory cooperate with **ComfyUI 0.50+** native scheduling and DynamicVRAM (`comfy-aimdo`), and why certain third-party custom-node ecosystems require dedicated provider adapters.
 

@@ -1,6 +1,6 @@
 # Maintenance and Validation
 
-[Main README](../README.md) · [Architecture deep dive](architecture.md) · [Usage and node catalog](README.md)
+[Main README](../README.md) · [Architecture deep dive](architecture.md) · [Usage and node catalog](README.md) · [Hardware quirks](quirks.md)
 
 ## Current runtime baseline
 
@@ -10,8 +10,9 @@ This fork tracks **latest stable ComfyUI** on Linux in rootless Docker (`ghcr.io
 | --- | --- |
 | CPU / Host RAM | AMD Ryzen 9 9950X (16C / 32T), ~60 GiB usable system RAM |
 | Primary GPU (`cuda:0`) | NVIDIA GeForce RTX 4080, 16 GB VRAM |
-| Donor storage | System RAM (`cpu`) with DynamicVRAM (`comfy-aimdo`); secondary RTX 3060 12 GB (on Minisforum DEG1 OCuLink PCIe x4 dock, `0000:02:00.0`) passed multi-hour Vulkan/CUDA VRAM tests and is isolated pending OCuLink PCIe ASPM / Gen3 link tuning for 128-byte `0xffffffff` H2D DMA read completion drops |
-| Host OS | CachyOS Linux, rootless Docker |
+| Secondary / donor GPU (`cuda:1`) | NVIDIA GeForce RTX 3060, 12 GB VRAM (Minisforum DEG1 OCuLink PCIe Gen 3 x4, `3.03 GB/s`, `12.8 W` idle, `0` PCIe replays; see [quirks.md](quirks.md)) |
+| Host donor storage (`cpu`) | System RAM with DynamicVRAM (`comfy-aimdo`) |
+| Host OS | CachyOS Linux (`7.4.0-5-cachyos`, `iommu=pt pcie_aspm=off`), rootless Docker |
 | Python / PyTorch | Python 3.14.11 (runtime) & Python 3.12 (CI), PyTorch 2.15.0+cu134 |
 | ComfyUI / Frontend | ComfyUI 0.50.0 (audited against upstream `42fcf29`), frontend 1.62.3 |
 | Native extensions | `comfy-kitchen` 0.2.45, `comfy-aimdo` 0.6.2 |
@@ -102,6 +103,7 @@ ComfyUI-MultiGPU/
 │   ├── README.md                   # Usage guide, allocation syntax & complete node catalog
 │   ├── architecture.md             # Deep technical architecture & Mermaid diagrams
 │   ├── maintenance.md              # This maintenance & validation record
+│   ├── quirks.md                   # OCuLink eGPU, AM5 IOMMU, udev & non-P2P hardware quirks
 │   ├── example_workflows/          # Clean ComfyUI 0.50 UI & API reference workflows
 │   └── web/docs/                   # In-app ComfyUI Help markdown (<NodeClassName>.md)
 ├── ci/                             # Core API audit & workflow smoke runner
@@ -129,11 +131,11 @@ In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `Comfy
 | Ecosystem detector & VAE providers | `bbox/face_yolov8n_v2.pt` (`UltralyticsDetectorProviderMultiGPU`), `ae.safetensors` (`VAEUtils_CustomVAELoaderMultiGPU` & `VAELoaderKJMultiGPU`) | YOLO detection verified on `cuda:0` (1.8 ms) vs `cpu` (14.9 ms); `VAEUtils` `disable_offload=True` `offload_device` sync and `VAELoaderKJ` device placement passed. |
 | Specialty upscalers, flow & patches | `remacri.safetensors` (`UpscaleModelLoader`), `supir-v0f-fp16.safetensors` (`ModelPatchLoader`), synthetic V3 `RAFT` & `RIFE IFNet` | `remacri` GPU vs CPU `max_diff = 0.002408`; SUPIR CPU/dynamic/1.0 GiB split passed; RAFT & RIFE cross-device routing passed. |
 | Memory lifecycle & multi-family switching stress tests | 3 alternating cycles of SD 1.5 + MiniMax H3 FL2VA + 2 stacked LoRAs (`8,581.7 MiB` peak, `0 MiB` post-cleanup); plus 2 full rounds switching across 7 families (`DreamShaper v8`, standalone + embedded `clip-vision-h`, `remacri`, `SUPIR`, `qwen3-vl-4b` INT8, `anima` INT8, `Kandinsky ImageSR 2.0` + `ae.safetensors`) | Zero VRAM growth across rounds (`0.25 MiB` cached cuBLAS/RoPE baseline in both rounds, `3,799.3 MiB` identical peak); base weights restored bit-for-bit; zero surviving `LoadedModel` or weakref leaks. |
-| Prior dual-GPU generation benchmarks | Krea2 RAW FP8 + DyPE, FLUX.1-dev FP8 + DisTorch2, FLUX.2 Klein 9B, Wan Animate 2 INT8, MiniMax H3 FL2VA/REF2VA INT4/INT8, LTX-2.5 22B INT8 | All passed end-to-end sampling and decoding across RTX 4080 (`cuda:0`) + RTX 3060 (`cuda:1`) + CPU donor RAM prior to isolating the 4080. |
+| Physical dual-GPU regression (`--dual-gpu`) | `cuda:0` (RTX 4080) + `cuda:1` (RTX 3060 on DEG1 OCuLink Gen 3 x4): `ci/check_core_api.py --dual-gpu`, cross-GPU `anima` INT8 ConvRot (`1,124 MiB` `cuda:0` + `1,021 MiB` `cuda:1` donor), and `cuda:1` `CLIPVision` + `ae.safetensors` FLUX VAE + `UltralyticsDetectorProviderMultiGPU` (`2.5 ms`) | All dual-GPU DMA transfer checks, cross-GPU `comfy_kitchen` quantized donor forward passes, non-P2P topology detection, V3 specialty routing, and secondary-GPU codecs/detectors passed with `0` PCIe replays. |
+| Prior dual-GPU generation benchmarks | Krea2 RAW FP8 + DyPE, FLUX.1-dev FP8 + DisTorch2, FLUX.2 Klein 9B, Wan Animate 2 INT8, MiniMax H3 FL2VA/REF2VA INT4/INT8, LTX-2.5 22B INT8 | All passed end-to-end sampling and decoding across RTX 4080 (`cuda:0`) + RTX 3060 (`cuda:1`) + CPU donor RAM. |
 
 ### Known untested / deferred boundaries
 
-- **Physical secondary-GPU regression**: Cross-GPU donor runs (`cuda:0` + `cuda:1`) for the newest V3 specialty and provider wrappers are covered by virtual-device unit tests (`tests/test_specialty_loaders.py`, `tests/test_providers.py`) while `cuda:1` (RTX 3060) is isolated pending PCIe slot/link tuning.
 - **Uninstalled optional weights/packs**: Uninstalled specialty weights (DA3, MoGe, BiRefNet, SAM3D Body, standalone AudioEncoder) and uninstalled optional packs (`ComfyUI-WanVideoWrapper`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`) are schema- and mock-verified in unit tests rather than live inference.
 - **Packs intentionally not wrapped**: `ComfyUI-SeedVR2_VideoUpscaler` already ships native multi-GPU `device`, `offload_device`, and `blocks_to_swap` controls; `ComfyUI-RH-DLSS5` / `ComfyUI-DLSS5-Enhancer` execute external Wine/Vulkan/NVNGX RTX-40 binaries outside PyTorch tensor placement.
 
