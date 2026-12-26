@@ -55,7 +55,7 @@ def preserve_core_model_loading(core_loader, distributed_loader):
             if id(model) in seen:
                 continue
             seen.add(id(model))
-            metadata = getattr(getattr(model, "model", None), "_distorch_v2_meta", None)
+            metadata = getattr(model, "_distorch_v2_meta", None)
             if metadata and metadata.get("full_allocation"):
                 return distributed_loader(models, *args, **kwargs)
             pending.extend(model.model_patches_models())

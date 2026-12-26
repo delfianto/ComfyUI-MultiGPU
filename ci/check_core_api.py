@@ -5,6 +5,7 @@ import asyncio
 import inspect
 import sys
 import tempfile
+import weakref
 from pathlib import Path
 
 
@@ -84,6 +85,7 @@ def main():
             raise RuntimeError("AIMDO could not initialize CUDA 0")
         mp.CoreModelPatcher = mp.ModelPatcherDynamic
         comfy.memory_management.aimdo_enabled = True
+    import comfy.sample
     import comfy.sd
     import folder_paths
     import server
@@ -140,6 +142,16 @@ def main():
     assert "modules" in inspect.signature(mp.ModelPatcherDynamic._load_list).parameters
     assert "memory_to_free" in inspect.signature(mp.ModelPatcher.partially_unload).parameters
     assert "key" in inspect.signature(mp.ModelPatcher.pin_weight_to_device).parameters
+    native = (mp.ModelPatcher.partially_load, mp.ModelPatcher.partially_unload, mm.soft_empty_cache)
+    single = (mm.free_memory, mm.current_stream)
+    selectors = (mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device)
+    runtime = (
+        comfy.sample.sample,
+        comfy.sample.sample_custom,
+        comfy.sd.VAE.decode,
+        comfy.sd.CLIP.encode_from_tokens,
+    )
+    scheduler = mm.load_models_gpu
     with tempfile.TemporaryDirectory(prefix="mgpu-api-") as directory:
         Path(directory, "ComfyUI-MultiGPU").symlink_to(Path(__file__).resolve().parents[1])
         folder_paths.add_model_folder_path("custom_nodes", directory)
@@ -162,20 +174,51 @@ def main():
         for name, module in tuple(sys.modules.items())
         if name.endswith("ComfyUI-MultiGPU.src")
     )
-    implementation.register_patched_safetensor_modelpatcher()
-    # This must still delegate to core, despite registering DisTorch's patches.
-    mm.load_models_gpu([])
+    assert selectors == (mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device)
+    if torch.cuda.device_count() < 2 and mm.text_encoder_device() == mm.get_torch_device():
+        assert runtime == (
+            comfy.sample.sample,
+            comfy.sample.sample_custom,
+            comfy.sd.VAE.decode,
+            comfy.sd.CLIP.encode_from_tokens,
+        )
+    assert mm.load_models_gpu is scheduler
+    register = implementation.register_patched_safetensor_modelpatcher
     # Execute the annotated branch with real core patchers and tiny CPU weights.
     # Signatures alone cannot detect calls made on the wrong wrapper object.
     model = torch.nn.Linear(2, 2)
-    setattr(model, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
     patcher = mp.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+    ordinary = patcher.clone()
+    setattr(patcher, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
+    register(patcher)
+    dispatch = mm.load_models_gpu
+    register(patcher)
+    assert mm.load_models_gpu is dispatch
+    mm.load_models_gpu([])
+    temporary = patcher.clone()
+    probe = weakref.ref(temporary)
+    del temporary
+    assert probe() is None, "DisTorch retained a clone through its own load handlers"
+    assert not hasattr(ordinary, "_distorch_v2_meta")
+    assert ordinary.partially_load.__func__ is native[0]
+    assert ordinary.partially_unload.__func__ is native[1]
+    assert not hasattr(model, "_distorch_v2_meta")
+    assert native == (
+        mp.ModelPatcher.partially_load,
+        mp.ModelPatcher.partially_unload,
+        mm.soft_empty_cache,
+    )
+    if torch.cuda.device_count() < 2:
+        assert single == (mm.free_memory, mm.current_stream)
     mm.load_models_gpu([patcher], force_full_load=True)
     assert model.weight.device.type == "cpu"
     assert patcher.loaded_size() == sum(p.numel() * p.element_size() for p in model.parameters())
     assert patcher.partially_load(torch.device("cpu")) == 0
     mm.unload_all_models()
-    check_lora_switches(mp, mm)
+    mm.load_models_gpu([ordinary], force_full_load=True)
+    assert not hasattr(ordinary, "_distorch_cached_assignments")
+    mm.unload_all_models()
+    check_lora_switches(mp, mm, register)
     if donor:
         import comfy.ops
 
@@ -189,13 +232,14 @@ def main():
             network = torch.nn.Sequential(*layers)
             inputs = torch.randn(2, 1024)
             expected = network(inputs)
+            compute = torch.device("cuda:0")
+            distributed = mp.ModelPatcher(network, compute, torch.device("cpu"))
             setattr(
-                network,
+                distributed,
                 "_distorch_v2_meta",
                 {"full_allocation": f"cuda:0,9mb;{donor},*#cuda:0", "eject_models": False},
             )
-            compute = torch.device("cuda:0")
-            distributed = mp.ModelPatcher(network, compute, torch.device("cpu"))
+            register(distributed)
             setattr(distributed, "is_clip", True)
             mm.load_models_gpu([distributed])
             devices = [str(layer.weight.device) for layer in layers]
@@ -233,10 +277,18 @@ def main():
                 if args.h3_loras:
                     check_auto_loras(args.h3_unet, args.h3_loras, nodes, folder_paths, mm)
         assert mp.CoreModelPatcher is mp.ModelPatcherDynamic
+    assert selectors == (mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device)
+    if donor:
+        with implementation.multigpu_runtime_device_guard("cpu"):
+            assert mm.get_torch_device() == torch.device("cpu")
+            with implementation.multigpu_runtime_device_guard("cuda:0"):
+                assert mm.get_torch_device() == torch.device("cuda:0")
+            assert mm.get_torch_device() == torch.device("cpu")
+        assert mm.get_torch_device is selectors[0]
     print(f"Stable API import passed: {len(required)} loader schemas and patched core signatures")
 
 
-def check_lora_switches(mp, mm):
+def check_lora_switches(mp, mm, register):
     """Exercise core clone, adapter application and restoration on CPU in CI."""
     import torch
     from comfy.weight_adapter.lora import LoRAAdapter
@@ -246,14 +298,18 @@ def check_lora_switches(mp, mm):
         layer = torch.nn.Linear(2, 2, bias=False)
         net = torch.nn.Sequential(layer)
         layer.weight.copy_(torch.eye(2))
-        setattr(net, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
         base = mp.ModelPatcher(net, cpu, cpu)
+        setattr(base, "_distorch_v2_meta", {"full_allocation": "cpu,1#cpu", "eject_models": False})
+        register(base)
         a = base.clone()
         up = torch.tensor([[1.0], [0.0]])
         down = torch.tensor([[0.0, 1.0]])
         patch = LoRAAdapter(set(), (up, down, 1.0, None, None, None))
         assert a.add_patches({"0.weight": patch})
         both = a.clone()
+        assert both._distorch_v2_meta == base._distorch_v2_meta
+        assert both._distorch_v2_meta is not base._distorch_v2_meta
+        assert both.partially_load is not a.partially_load
         other = LoRAAdapter(set(), (down.T, up.T, 1.0, None, None, None))
         assert both.add_patches({"0.weight": other})
         try:
@@ -371,7 +427,7 @@ def check_auto_loras(path, adapters, nodes, folder_paths, mm):
         donor_device="cpu",
         expert_mode_allocations="auto",
     )
-    assert not getattr(base.model, "_distorch_v2_meta", None)
+    assert not getattr(base, "_distorch_v2_meta", None)
 
     def add(model, adapter):
         data = comfy.utils.load_torch_file(str(adapter.resolve(strict=True)), safe_load=True)

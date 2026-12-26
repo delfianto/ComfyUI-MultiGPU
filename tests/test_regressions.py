@@ -268,10 +268,10 @@ class CompatibilityTests(unittest.TestCase):
 
     @staticmethod
     def model(allocation=None, patches=()):
-        inner = SimpleNamespace()
+        patcher = SimpleNamespace(model=SimpleNamespace(), model_patches_models=lambda: patches)
         if allocation is not None:
-            inner._distorch_v2_meta = {"full_allocation": allocation}
-        return SimpleNamespace(model=inner, model_patches_models=lambda: patches)
+            patcher._distorch_v2_meta = {"full_allocation": allocation}
+        return patcher
 
     def test_standard_and_empty_allocation_requests_preserve_core_contract(self):
         module = load_module("compatibility")

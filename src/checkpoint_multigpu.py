@@ -197,12 +197,12 @@ def patched_load_state_dict_guess_config(
             if distorch_config and "unet_allocation" in distorch_config:
                 unet_alloc = distorch_config["unet_allocation"]
                 if unet_alloc:
-                    register_patched_safetensor_modelpatcher()
                     inner_model = model_patcher.model
-                    inner_model._distorch_v2_meta = {
+                    model_patcher._distorch_v2_meta = {
                         "full_allocation": unet_alloc,
                         "eject_models": distorch_config.get("eject_models", True),
                     }
+                    register_patched_safetensor_modelpatcher(model_patcher)
                     logger.info(f"[CHECKPOINT_META] UNET inner_model id=0x{id(inner_model):x}")
                     model._distorch_high_precision_loras = distorch_config.get(
                         "high_precision_loras", True
@@ -270,12 +270,12 @@ def patched_load_state_dict_guess_config(
                     if distorch_config and "clip_allocation" in distorch_config:
                         clip_alloc = distorch_config["clip_allocation"]
                         if clip_alloc and hasattr(clip, "patcher"):
-                            register_patched_safetensor_modelpatcher()
                             inner_clip = clip.patcher.model
-                            inner_clip._distorch_v2_meta = {
+                            clip.patcher._distorch_v2_meta = {
                                 "full_allocation": clip_alloc,
                                 "eject_models": False,
                             }
+                            register_patched_safetensor_modelpatcher(clip.patcher)
                             logger.info(
                                 f"[CHECKPOINT_META] CLIP inner_model id=0x{id(inner_clip):x}"
                             )

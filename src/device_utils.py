@@ -254,51 +254,6 @@ def soft_empty_cache_multigpu():
 
 
 # ==========================================================================================
-# Comprehensive Memory Management (VRAM + CPU + Store Pruning)
-# ==========================================================================================
-
-logger.info(
-    "[MultiGPU Core Patching] Patching mm.soft_empty_cache for Comprehensive Memory Management (VRAM + CPU + Store Pruning)"
-)
-
-original_soft_empty_cache = mm.soft_empty_cache
-
-
-def soft_empty_cache_distorch2_patched(force=False):
-    """Patched mm.soft_empty_cache managing VRAM across all devices, CPU RAM with adaptive thresholding, and DisTorch store pruning."""
-    from .model_management_mgpu import check_cpu_memory_threshold, trigger_executor_cache_reset
-
-    is_distorch_active = False
-
-    for _i, lm in enumerate(mm.current_loaded_models):
-        mp = lm.model
-        if mp is not None:
-            inner_model = mp.model
-
-            if hasattr(inner_model, "_distorch_v2_meta"):
-                is_distorch_active = True
-                break
-
-    # Phase 2: adaptive CPU memory management
-    check_cpu_memory_threshold()
-
-    # VRAM allocator management
-    if is_distorch_active:
-        logger.mgpu_mm_log("DisTorch2 active: clearing allocator caches on all devices (VRAM)")
-        soft_empty_cache_multigpu()
-    else:
-        original_soft_empty_cache(force)
-        # Optional: return CPU heap to OS (not part of Comfy Core)
-
-    # Phase 1/3: forced executor reset mirrors ComfyUI 'Free memory' semantics
-    if force:
-        logger.mgpu_mm_log("Force flag active: triggering executor cache reset (CPU)")
-        trigger_executor_cache_reset(reason="forced_soft_empty", force=True)
-
-
-mm.soft_empty_cache = soft_empty_cache_distorch2_patched
-
-# ==========================================================================================
 # Memory Inspection Utilities
 # ==========================================================================================
 

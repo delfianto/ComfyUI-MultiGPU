@@ -109,21 +109,11 @@ def offload_compute_layers(patcher, device_to, memory_to_free):
     return max(0, before - after)
 
 
-def preserve_fixed_placement(core_partial_unload):
+def fixed_partial_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
     """Return measured progress so core can detach if it still needs memory."""
-
-    @wraps(core_partial_unload)
-    def partially_unload(self, device_to, memory_to_free=0, force_patch_weights=False):
-        metadata = getattr(self.model, "_distorch_v2_meta", None)
-        if metadata and metadata.get("full_allocation"):
-            if force_patch_weights or getattr(self, "current_hooks", None) is not None:
-                return 0
-            return offload_compute_layers(self, device_to, memory_to_free)
-        return core_partial_unload(
-            self, device_to, memory_to_free=memory_to_free, force_patch_weights=force_patch_weights
-        )
-
-    return partially_unload
+    if force_patch_weights or getattr(self, "current_hooks", None) is not None:
+        return 0
+    return offload_compute_layers(self, device_to, memory_to_free)
 
 
 def preserve_distributed_eviction(core_free_memory, model_management):
@@ -142,7 +132,7 @@ def preserve_distributed_eviction(core_free_memory, model_management):
             if loaded in keep_loaded or torch.device(loaded.device) == target or loaded.is_dead():
                 continue
             inner = loaded.model.model
-            metadata = getattr(inner, "_distorch_v2_meta", None)
+            metadata = getattr(loaded.model, "_distorch_v2_meta", None)
             if not metadata or not metadata.get("full_allocation"):
                 continue
             if resident_storage_bytes(inner).get(target, 0) == 0:

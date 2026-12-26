@@ -142,8 +142,6 @@ def _create_distorch_safetensor_v2_override(
                     if virtual_vram_gb > 0:
                         vram_string = f"{target};{virtual_vram_gb};{donor_device}"
                     full_allocation = f"{expert_mode_allocations}#{vram_string}"
-                if full_allocation:
-                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 import comfy.model_patcher
@@ -178,11 +176,11 @@ def _create_distorch_safetensor_v2_override(
                     return out
 
                 if model_to_check and full_allocation:
-                    inner_model = model_to_check.model
-                    inner_model._distorch_v2_meta = {
+                    model_to_check._distorch_v2_meta = {
                         "full_allocation": full_allocation,
                         "eject_models": eject_models,
                     }
+                    register_patched_safetensor_modelpatcher(model_to_check)
 
                 logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
 
@@ -313,8 +311,6 @@ def override_class_with_distorch_gguf(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
-                if full_allocation:
-                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 out = yield fn, args, clean_kwargs
@@ -326,8 +322,8 @@ def override_class_with_distorch_gguf(cls):
                     model_to_check = out[0].patcher
 
                 if model_to_check and full_allocation:
-                    inner_model = model_to_check.model
-                    inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
+                    register_patched_safetensor_modelpatcher(model_to_check)
                 return out
             finally:
                 set_current_device(original_device)
@@ -405,8 +401,6 @@ def override_class_with_distorch_gguf_v2(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
-                if full_allocation:
-                    register_patched_safetensor_modelpatcher()
 
                 logger.info(f"[MultiGPU DisTorch V2] Full allocation string: {full_allocation}")
 
@@ -420,8 +414,8 @@ def override_class_with_distorch_gguf_v2(cls):
                     model_to_check = out[0].patcher
 
                 if model_to_check and full_allocation:
-                    inner_model = model_to_check.model
-                    inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
+                    register_patched_safetensor_modelpatcher(model_to_check)
                 return out
             finally:
                 set_current_device(original_device)
@@ -505,8 +499,6 @@ def override_class_with_distorch_clip(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
-                if full_allocation:
-                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 out = yield fn, args, clean_kwargs
@@ -518,8 +510,8 @@ def override_class_with_distorch_clip(cls):
                     model_to_check = out[0].patcher
 
                 if model_to_check and full_allocation:
-                    inner_model = model_to_check.model
-                    inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
+                    register_patched_safetensor_modelpatcher(model_to_check)
                 return out
             finally:
                 set_current_text_encoder_device(original_text_device)
@@ -603,8 +595,6 @@ def override_class_with_distorch_clip_no_device(cls):
                     if expert_mode_allocations or vram_string
                     else ""
                 )
-                if full_allocation:
-                    register_patched_safetensor_modelpatcher()
 
                 fn = getattr(super(), cls.FUNCTION)
                 out = yield fn, args, clean_kwargs
@@ -616,8 +606,8 @@ def override_class_with_distorch_clip_no_device(cls):
                     model_to_check = out[0].patcher
 
                 if model_to_check and full_allocation:
-                    inner_model = model_to_check.model
-                    inner_model._distorch_v2_meta = {"full_allocation": full_allocation}
+                    model_to_check._distorch_v2_meta = {"full_allocation": full_allocation}
+                    register_patched_safetensor_modelpatcher(model_to_check)
                 return out
             finally:
                 set_current_text_encoder_device(original_text_device)
@@ -656,11 +646,11 @@ def override_class(cls):
 
         def override(self, *args, device=None, **kwargs):
             original_device = get_current_device()
-            if device is not None:
-                set_current_device(device)
-            target_device = device if device is not None else get_current_device()
-            fn = getattr(super(), cls.FUNCTION)
             try:
+                if device is not None:
+                    set_current_device(device)
+                target_device = device if device is not None else get_current_device()
+                fn = getattr(super(), cls.FUNCTION)
                 with cuda_device_guard(
                     target_device, reason=f"{type(self).__name__}.{cls.FUNCTION}"
                 ):
@@ -702,15 +692,15 @@ def override_class_offload(cls, *, text_encoder=False):
             original_device = get_current_device()
             original_offload_device = get_current_unet_offload_device()
             original_text_device = get_current_text_encoder_device() if text_encoder else None
-            if device is not None:
-                set_current_device(device)
-                if text_encoder:
-                    set_current_text_encoder_device(device)
-            if offload_device is not None:
-                set_current_unet_offload_device(offload_device)
-            target_device = device if device is not None else get_current_device()
-            fn = getattr(super(), cls.FUNCTION)
             try:
+                if device is not None:
+                    set_current_device(device)
+                    if text_encoder:
+                        set_current_text_encoder_device(device)
+                if offload_device is not None:
+                    set_current_unet_offload_device(offload_device)
+                target_device = device if device is not None else get_current_device()
+                fn = getattr(super(), cls.FUNCTION)
                 with cuda_device_guard(
                     target_device, reason=f"{type(self).__name__}.{cls.FUNCTION}"
                 ):

@@ -6,20 +6,23 @@ Contains all safetensor related code for distributed memory management
 import logging
 import re
 from collections import defaultdict
+from functools import partial
 from typing import Any
+from weakref import proxy
 
 import torch
 
 logger: Any = logging.getLogger("MultiGPU")
+import comfy.float
 import comfy.model_management as mm
-import comfy.model_patcher
+import comfy.utils
 
 from .compatibility import preserve_core_model_loading
 from .device_utils import get_device_list
 from .distributed_memory import (
     allocation_memory_required,
+    fixed_partial_unload,
     preserve_distributed_eviction,
-    preserve_fixed_placement,
     register_quantized_allocation_guard,
     resident_storage_bytes,
 )
@@ -33,382 +36,365 @@ def unpack_load_item(item):
     return module_size, name, module, params
 
 
-def register_patched_safetensor_modelpatcher():
-    """Register and patch the ModelPatcher for distributed safetensor loading"""
-    # Patch ComfyUI's ModelPatcher
-    if not hasattr(comfy.model_patcher.ModelPatcher, "_distorch_patched"):
-        # PATCH load_models_gpu with correct memory calculations per model flags
-        def patched_load_models_gpu(
-            models,
-            memory_required=0,
-            force_patch_weights=False,
-            minimum_memory_required=None,
-            force_full_load=False,
-        ):
-            from comfy.model_management import (
-                MIN_WEIGHT_MEMORY_RATIO,
-                VRAMState,
-                cleanup_models_gc,
-                current_loaded_models,
-                extra_reserved_memory,
-                free_memory,
-                get_free_memory,
-                is_device_cpu,
-                minimum_inference_memory,
-                vram_state,
-            )
+def _bind_placement(patcher):
+    # ComfyUI keeps weak references to patchers. A bound method stored on its
+    # own instance would keep the patcher alive until cyclic GC.
+    ref = proxy(patcher)
+    patcher.partially_load = partial(fixed_partial_load, ref)
+    patcher.partially_unload = partial(fixed_partial_unload, ref)
 
-            multigpu_memory_log("load_models_gpu_top_level", "start")
 
-            cleanup_models_gc()
+def _clone_placement(parent, clone):
+    # Core copies the callbacks before invoking ON_CLONE. Only copy policy,
+    # never cached layer objects, which can refer to the previous model.
+    clone._distorch_v2_meta = parent._distorch_v2_meta.copy()
+    _bind_placement(clone)
 
-            inference_memory = minimum_inference_memory()
-            extra_reserved_mem = extra_reserved_memory()
-            memory_required_total = memory_required + extra_reserved_mem
-            extra_mem = max(inference_memory, memory_required_total)
-            if minimum_memory_required is None:
-                minimum_memory_required = extra_mem
-            else:
-                minimum_memory_required = max(
-                    inference_memory, minimum_memory_required + extra_reserved_mem
-                )
 
-            # Match core's deterministic dependency loading order. model_patches_to
-            # moves patch payloads; it is not a source of attached model patchers.
-            models_temp = {}
-            for model in models:
-                models_temp[model] = None
-                for attached in model.model_patches_models():
-                    models_temp[attached] = None
-            models = list(reversed(models_temp))
+def register_patched_safetensor_modelpatcher(patcher):
+    """Enable fixed placement only on the selected patcher and its clones."""
+    from comfy.patcher_extension import CallbacksMP
 
-            models_to_load = []
+    if patcher.is_dynamic():
+        raise ValueError("Fixed DisTorch placement requires a non-dynamic patcher")
+    key = "multigpu.distorch2"
+    if not patcher.get_callbacks(CallbacksMP.ON_CLONE, key):
+        patcher.add_callback_with_key(CallbacksMP.ON_CLONE, key, _clone_placement)
+    _bind_placement(patcher)
 
-            for x in models:
-                loaded_model = mm.LoadedModel(x)
-                try:
-                    loaded_model_index = current_loaded_models.index(loaded_model)
-                except ValueError:
-                    loaded_model_index = None
-
-                if loaded_model_index is not None:
-                    loaded = current_loaded_models[loaded_model_index]
-                    loaded.currently_used = True
-                    models_to_load.append(loaded)
-                else:
-                    if hasattr(x, "model"):
-                        logging.info(f"Requested to load {x.model.__class__.__name__}")
-                    models_to_load.append(loaded_model)
-
-            for loaded_model in models_to_load:
-                to_unload = []
-                for i, current_loaded_model in enumerate(current_loaded_models):
-                    if loaded_model.model.is_clone(current_loaded_model.model):
-                        to_unload = [i] + to_unload
-                for i in to_unload:
-                    model_to_unload = current_loaded_models.pop(i)
-                    model_to_unload.model.detach(unpatch_all=False)
-                    model_to_unload.model_finalizer.detach()
-
-            # Plan actual block placement before eviction, including donor devices.
-            # Existing resident weights do not need a second reservation on reload.
-            total_memory_required = {}
-            total_pins_required = {}
-            eject_devices = set()
-            for loaded_model in models_to_load:
-                model = loaded_model.model
-                if not model.is_dynamic():
-                    device = loaded_model.device
-                    total_pins_required[device] = (
-                        total_pins_required.get(device, 0) + loaded_model.model_memory()
-                    )
-                metadata = getattr(model.model, "_distorch_v2_meta", None)
-                if metadata and metadata.get("full_allocation"):
-                    allocations = metadata["full_allocation"]
-                    plan = analyze_safetensor_loading(
-                        model, allocations, is_clip=getattr(model, "is_clip", False)
-                    )
-                    model._distorch_cached_assignments = plan
-                    model._distorch_last_allocations = allocations
-                    requirements = allocation_memory_required(plan)
-                    # Modern wrappers preserve the explicit toggle. Older
-                    # metadata retains its former virtual-allocation behavior.
-                    eject = metadata.get("eject_models", ";" in allocations.split("#")[-1])
-                    if eject:
-                        eject_devices.update(
-                            device for device in requirements if device.type == "cuda"
-                        )
-                else:
-                    requirements = {
-                        loaded_model.device: loaded_model.model_memory_required(loaded_model.device)
-                    }
-                for device, amount in requirements.items():
-                    total_memory_required[device] = total_memory_required.get(device, 0) + amount
-
-            for device, device_memory in total_memory_required.items():
-                if device != torch.device("cpu"):
-                    requested_mem = device_memory * 1.1 + extra_mem
-                    logger.mgpu_mm_log(
-                        f"[FREE_MEMORY_CALL] Device {device}: requesting {requested_mem / (1024**3):.2f}GB = {device_memory / (1024**3):.2f}GB * 1.1 + {extra_mem / (1024**3):.2f}GB inference"
-                    )
-
-            multigpu_memory_log("free_memory", "pre")
-
-            for device, device_memory in total_memory_required.items():
-                if device != torch.device("cpu"):
-                    requested = (
-                        mm.get_total_memory(device)
-                        if device in eject_devices
-                        else device_memory * 1.1 + extra_mem
-                    )
-                    free_memory(
-                        requested,
-                        device,
-                        keep_loaded=models_to_load,
-                        for_dynamic=False,
-                        pins_required=total_pins_required.get(device, 0),
-                    )
-
-            multigpu_memory_log("free_memory/minimum_memory_required", "post/pre")
-
-            for device in total_memory_required:
-                if device != torch.device("cpu"):
-                    free_mem = get_free_memory(device)
-                    free_mem_gb = free_mem / (1024**3)
-                    min_required_gb = minimum_memory_required / (1024**3)
-                    logger.mgpu_mm_log(
-                        f"[MIN_MEMORY_CHECK] Device {device}: free={free_mem_gb:.2f}GB, required={min_required_gb:.2f}GB, will_evict={free_mem < minimum_memory_required}"
-                    )
-
-                    if free_mem < minimum_memory_required:
-                        models_l = free_memory(
-                            minimum_memory_required, device, keep_loaded=models_to_load
-                        )
-                        logger.mgpu_mm_log(
-                            f"[EVICTION] Device {device}: unloaded {len(models_l)} models due to insufficient memory"
-                        )
-                        logging.info(f"{len(models_l)} models unloaded.")
-
-            multigpu_memory_log("minimum_memory_required", "post")
-
-            for loaded_model in models_to_load:
-                model = loaded_model.model
-                torch_dev = model.load_device
-                if is_device_cpu(torch_dev):
-                    vram_set_state = VRAMState.DISABLED
-                else:
-                    vram_set_state = vram_state
-                lowvram_model_memory = 0
-                if (
-                    vram_set_state in (VRAMState.LOW_VRAM, VRAMState.NORMAL_VRAM)
-                    and not force_full_load
-                ):
-                    loaded_memory = loaded_model.model_loaded_memory()
-                    current_free_mem = get_free_memory(torch_dev) + loaded_memory
-
-                    lowvram_model_memory = max(
-                        0,
-                        (current_free_mem - minimum_memory_required),
-                        min(
-                            current_free_mem * MIN_WEIGHT_MEMORY_RATIO,
-                            current_free_mem - minimum_inference_memory(),
-                        ),
-                    )
-                    lowvram_model_memory -= loaded_memory
-                    if lowvram_model_memory == 0:
-                        lowvram_model_memory = 0.1
-
-                if vram_set_state == VRAMState.NO_VRAM:
-                    lowvram_model_memory = 0.1
-
-                loaded_model.model_load(
-                    lowvram_model_memory, force_patch_weights=force_patch_weights
-                )
-                current_loaded_models.insert(0, loaded_model)
-
-        # Core also needs to see unused donor residents when a normal VAE/CLIP
-        # loader asks for memory on their storage GPU.
-        mm.free_memory = preserve_distributed_eviction(mm.free_memory, mm)
-
+    if getattr(mm.load_models_gpu, "_multigpu_fixed_dispatch", False):
+        return
+    if torch.cuda.device_count() > 1:
         from comfy import model_prefetch
         from comfy_kitchen.tensor import base as tensor_base
 
         register_quantized_allocation_guard(tensor_base, model_prefetch.pause_malloc_graph)
+        mm.free_memory = preserve_distributed_eviction(mm.free_memory, mm)
 
-        # Replace the module function
-        mm.load_models_gpu = preserve_core_model_loading(
-            mm.load_models_gpu, patched_load_models_gpu
+    # Core has no per-device reservation callback for multi-device models.
+    # Keep the native scheduler for every batch without a fixed split.
+    dispatch = preserve_core_model_loading(mm.load_models_gpu, patched_load_models_gpu)
+    setattr(dispatch, "_multigpu_fixed_dispatch", True)
+    mm.load_models_gpu = dispatch
+
+
+def patched_load_models_gpu(
+    models,
+    memory_required=0,
+    force_patch_weights=False,
+    minimum_memory_required=None,
+    force_full_load=False,
+):
+    from comfy.model_management import (
+        MIN_WEIGHT_MEMORY_RATIO,
+        VRAMState,
+        cleanup_models_gc,
+        current_loaded_models,
+        extra_reserved_memory,
+        free_memory,
+        get_free_memory,
+        is_device_cpu,
+        minimum_inference_memory,
+        vram_state,
+    )
+
+    multigpu_memory_log("load_models_gpu_top_level", "start")
+
+    cleanup_models_gc()
+
+    inference_memory = minimum_inference_memory()
+    extra_reserved_mem = extra_reserved_memory()
+    memory_required_total = memory_required + extra_reserved_mem
+    extra_mem = max(inference_memory, memory_required_total)
+    if minimum_memory_required is None:
+        minimum_memory_required = extra_mem
+    else:
+        minimum_memory_required = max(
+            inference_memory, minimum_memory_required + extra_reserved_mem
         )
 
-        original_partially_load = comfy.model_patcher.ModelPatcher.partially_load
+    # Match core's deterministic dependency loading order. model_patches_to
+    # moves patch payloads; it is not a source of attached model patchers.
+    models_temp = {}
+    for model in models:
+        models_temp[model] = None
+        for attached in model.model_patches_models():
+            models_temp[attached] = None
+    models = list(reversed(models_temp))
 
-        def new_partially_load(self, device_to, extra_memory=0, force_patch_weights=False):
-            """Override to use direct model annotation for allocation"""
+    models_to_load = []
 
-            mp_id = id(self)
-            inner_model = self.model
-            inner_model_id = id(inner_model)
+    for x in models:
+        loaded_model = mm.LoadedModel(x)
+        try:
+            loaded_model_index = current_loaded_models.index(loaded_model)
+        except ValueError:
+            loaded_model_index = None
 
-            metadata = getattr(inner_model, "_distorch_v2_meta", None)
-            if not metadata or not metadata.get("full_allocation"):
-                logger.debug(
-                    f"[DISTORCH_SKIP] ModelPatcher=0x{mp_id:x} inner_model=0x{inner_model_id:x} type={type(inner_model).__name__} - no metadata, using standard loading"
-                )
-                result = original_partially_load(self, device_to, extra_memory, force_patch_weights)
-                if hasattr(self, "_distorch_block_assignments"):
-                    del self._distorch_block_assignments
-                return result
+        if loaded_model_index is not None:
+            loaded = current_loaded_models[loaded_model_index]
+            loaded.currently_used = True
+            models_to_load.append(loaded)
+        else:
+            if hasattr(x, "model"):
+                logging.info(f"Requested to load {x.model.__class__.__name__}")
+            models_to_load.append(loaded_model)
 
-            previously_loaded = self.loaded_size()
+    for loaded_model in models_to_load:
+        to_unload = []
+        for i, current_loaded_model in enumerate(current_loaded_models):
+            if loaded_model.model.is_clone(current_loaded_model.model):
+                to_unload = [i] + to_unload
+        for i in to_unload:
+            model_to_unload = current_loaded_models.pop(i)
+            model_to_unload.model.detach(unpatch_all=False)
+            model_to_unload.model_finalizer.detach()
+
+    # Plan actual block placement before eviction, including donor devices.
+    # Existing resident weights do not need a second reservation on reload.
+    total_memory_required = {}
+    total_pins_required = {}
+    eject_devices = set()
+    for loaded_model in models_to_load:
+        model = loaded_model.model
+        if not model.is_dynamic():
+            device = loaded_model.device
+            total_pins_required[device] = (
+                total_pins_required.get(device, 0) + loaded_model.model_memory()
+            )
+        metadata = getattr(model, "_distorch_v2_meta", None)
+        if metadata and metadata.get("full_allocation"):
             allocations = metadata["full_allocation"]
+            plan = analyze_safetensor_loading(
+                model, allocations, is_clip=getattr(model, "is_clip", False)
+            )
+            model._distorch_cached_assignments = plan
+            model._distorch_last_allocations = allocations
+            requirements = allocation_memory_required(plan)
+            # Modern wrappers preserve the explicit toggle. Older
+            # metadata retains its former virtual-allocation behavior.
+            eject = metadata.get("eject_models", ";" in allocations.split("#")[-1])
+            if eject:
+                eject_devices.update(device for device in requirements if device.type == "cuda")
+        else:
+            requirements = {
+                loaded_model.device: loaded_model.model_memory_required(loaded_model.device)
+            }
+        for device, amount in requirements.items():
+            total_memory_required[device] = total_memory_required.get(device, 0) + amount
 
-            if not hasattr(self.model, "_distorch_high_precision_loras"):
-                self.model._distorch_high_precision_loras = True
-
-            if not hasattr(self.model, "current_weight_patches_uuid"):
-                self.model.current_weight_patches_uuid = None
-
-            unpatch_weights = self.model.current_weight_patches_uuid is not None and (
-                self.model.current_weight_patches_uuid != self.patches_uuid or force_patch_weights
+    for device, device_memory in total_memory_required.items():
+        if device != torch.device("cpu"):
+            requested_mem = device_memory * 1.1 + extra_mem
+            logger.mgpu_mm_log(
+                f"[FREE_MEMORY_CALL] Device {device}: requesting {requested_mem / (1024**3):.2f}GB = {device_memory / (1024**3):.2f}GB * 1.1 + {extra_mem / (1024**3):.2f}GB inference"
             )
 
-            if unpatch_weights:
-                logger.debug("[MultiGPU DisTorch V2] Patches changed or forced. Unpatching model.")
-                self.unpatch_model(self.offload_device, unpatch_weights=True)
+    multigpu_memory_log("free_memory", "pre")
 
-            self.patch_model(load_weights=False)
-
-            mem_counter = 0
-
-            is_clip_model = getattr(self, "is_clip", False)
-            ## TODO - I do not believe this code is needed and needs to be flagged for proof it is needed
-            # Check for valid cache
-            allocations_match = (
-                hasattr(self, "_distorch_last_allocations")
-                and self._distorch_last_allocations == allocations
+    for device, device_memory in total_memory_required.items():
+        if device != torch.device("cpu"):
+            requested = (
+                mm.get_total_memory(device)
+                if device in eject_devices
+                else device_memory * 1.1 + extra_mem
             )
-            cache_exists = hasattr(self, "_distorch_cached_assignments")
+            free_memory(
+                requested,
+                device,
+                keep_loaded=models_to_load,
+                for_dynamic=False,
+                pins_required=total_pins_required.get(device, 0),
+            )
 
-            if (
-                cache_exists
-                and allocations_match
-                and not unpatch_weights
-                and not force_patch_weights
-            ):
-                device_assignments = self._distorch_cached_assignments
-                logger.debug(
-                    f"[MultiGPU DisTorch V2] Reusing cached analysis for {type(inner_model).__name__}"
+    multigpu_memory_log("free_memory/minimum_memory_required", "post/pre")
+
+    for device in total_memory_required:
+        if device != torch.device("cpu"):
+            free_mem = get_free_memory(device)
+            free_mem_gb = free_mem / (1024**3)
+            min_required_gb = minimum_memory_required / (1024**3)
+            logger.mgpu_mm_log(
+                f"[MIN_MEMORY_CHECK] Device {device}: free={free_mem_gb:.2f}GB, required={min_required_gb:.2f}GB, will_evict={free_mem < minimum_memory_required}"
+            )
+
+            if free_mem < minimum_memory_required:
+                models_l = free_memory(minimum_memory_required, device, keep_loaded=models_to_load)
+                logger.mgpu_mm_log(
+                    f"[EVICTION] Device {device}: unloaded {len(models_l)} models due to insufficient memory"
                 )
-            else:
-                device_assignments = analyze_safetensor_loading(
-                    self, allocations, is_clip=is_clip_model
-                )  ## This should be the only required line - that is how it worked previous release so if it doesn't it is Comfy changes
-                self._distorch_cached_assignments = device_assignments
-                self._distorch_last_allocations = allocations
+                logging.info(f"{len(models_l)} models unloaded.")
 
-            model_original_dtype = comfy.utils.weight_dtype(self.model.state_dict())
-            high_precision_loras = getattr(self.model, "_distorch_high_precision_loras", True)
-            # Use standard ComfyUI load list - the device comparison fix ensures we don't crash
-            loading = self._load_list()
-            loading.sort(reverse=True)
-            for item in loading:
-                module_size, module_name, module_object, _params = unpack_load_item(item)
-                if hasattr(module_object, "_distorch_previous_cast"):
-                    module_object.comfy_cast_weights = module_object._distorch_previous_cast
-                    del module_object._distorch_previous_cast
-                if (
-                    not unpatch_weights
-                    and hasattr(module_object, "comfy_patched_weights")
-                    and module_object.comfy_patched_weights is True
-                ):
-                    block_target_device = device_assignments["block_assignments"].get(
-                        module_name, device_to
-                    )
-                    current_module_device = None
-                    try:
-                        if any(p.numel() > 0 for p in module_object.parameters(recurse=False)):
-                            current_module_device = next(
-                                module_object.parameters(recurse=False)
-                            ).device
-                    except StopIteration:
-                        pass
+    multigpu_memory_log("minimum_memory_required", "post")
 
-                    if current_module_device is not None and str(current_module_device) != str(
-                        block_target_device
-                    ):
-                        logger.debug(
-                            f"[MultiGPU DisTorch V2] Moving already patched {module_name} to {block_target_device}"
-                        )
-                        module_object.to(block_target_device)
+    for loaded_model in models_to_load:
+        model = loaded_model.model
+        torch_dev = model.load_device
+        if is_device_cpu(torch_dev):
+            vram_set_state = VRAMState.DISABLED
+        else:
+            vram_set_state = vram_state
+        lowvram_model_memory = 0
+        if vram_set_state in (VRAMState.LOW_VRAM, VRAMState.NORMAL_VRAM) and not force_full_load:
+            loaded_memory = loaded_model.model_loaded_memory()
+            current_free_mem = get_free_memory(torch_dev) + loaded_memory
 
-                    mem_counter += module_size
-                    continue
+            lowvram_model_memory = max(
+                0,
+                (current_free_mem - minimum_memory_required),
+                min(
+                    current_free_mem * MIN_WEIGHT_MEMORY_RATIO,
+                    current_free_mem - minimum_inference_memory(),
+                ),
+            )
+            lowvram_model_memory -= loaded_memory
+            if lowvram_model_memory == 0:
+                lowvram_model_memory = 0.1
 
-                weight_key = f"{module_name}.weight"
-                bias_key = f"{module_name}.bias"
-                block_target_device = device_assignments["block_assignments"].get(
-                    module_name, device_to
-                )
-                has_patches = weight_key in self.patches or bias_key in self.patches
-                # Only LoRA arithmetic requires staging on compute. Keep packed
-                # donor tensors and their scales together on their destination.
-                module_object.to(device_to if has_patches else block_target_device)
+        if vram_set_state == VRAMState.NO_VRAM:
+            lowvram_model_memory = 0.1
 
-                if weight_key in self.patches:
-                    self.patch_weight_to_device(weight_key, device_to=device_to)
-                if weight_key in self.weight_wrapper_patches:
-                    module_object.weight_function.extend(self.weight_wrapper_patches[weight_key])
+        loaded_model.model_load(lowvram_model_memory, force_patch_weights=force_patch_weights)
+        current_loaded_models.insert(0, loaded_model)
 
-                if bias_key in self.patches:
-                    self.patch_weight_to_device(bias_key, device_to=device_to)
-                if bias_key in self.weight_wrapper_patches:
-                    module_object.bias_function.extend(self.weight_wrapper_patches[bias_key])
 
-                if (
-                    not high_precision_loras
-                    and block_target_device == "cpu"
-                    and has_patches
-                    and model_original_dtype in [torch.float8_e4m3fn, torch.float8_e5m2]
-                ):
-                    for param_name, param in module_object.named_parameters():
-                        if param.dtype.is_floating_point:
-                            cast_data = comfy.float.stochastic_rounding(
-                                param.data, torch.float8_e4m3fn
-                            )
-                            new_param = torch.nn.Parameter(cast_data.to(torch.float8_e4m3fn))
-                            new_param.requires_grad = param.requires_grad
-                            setattr(module_object, param_name, new_param)
-                            logger.debug(
-                                f"[MultiGPU DisTorch V2] Cast {module_name}.{param_name} to FP8 for CPU storage"
-                            )
+def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=False):
+    """Restore the explicit placement independently of the incremental budget."""
+    del extra_memory
+    inner_model = self.model
+    metadata = self._distorch_v2_meta
+    previously_loaded = self.loaded_size()
+    allocations = metadata["full_allocation"]
 
-                if torch.device(block_target_device) != torch.device(device_to):
-                    if has_patches:
-                        module_object.to(block_target_device)
-                    module_object.comfy_cast_weights = True
+    if not hasattr(self.model, "_distorch_high_precision_loras"):
+        self.model._distorch_high_precision_loras = True
 
-                # Mark as patched and update memory counter
-                module_object.comfy_patched_weights = True
-                mem_counter += module_size
+    if not hasattr(self.model, "current_weight_patches_uuid"):
+        self.model.current_weight_patches_uuid = None
 
-            self.model.current_weight_patches_uuid = self.patches_uuid
+    unpatch_weights = self.model.current_weight_patches_uuid is not None and (
+        self.model.current_weight_patches_uuid != self.patches_uuid or force_patch_weights
+    )
 
-            self.model.device = device_to
-            # Core's counter covers load_device only. Donor storage is tracked separately.
-            resident = resident_storage_bytes(self.model).get(torch.device(device_to), 0)
-            self.model.model_loaded_weight_memory = resident
+    if unpatch_weights:
+        logger.debug("[MultiGPU DisTorch V2] Patches changed or forced. Unpatching model.")
+        self.unpatch_model(self.offload_device, unpatch_weights=True)
 
-            logger.info("[MultiGPU DisTorch V2] DisTorch loading completed.")
-            logger.info(f"[MultiGPU DisTorch V2] Total memory: {mem_counter / (1024 * 1024):.2f}MB")
+    self.patch_model(load_weights=False)
 
-            return resident - previously_loaded
+    mem_counter = 0
 
-        comfy.model_patcher.ModelPatcher.partially_unload = preserve_fixed_placement(
-            comfy.model_patcher.ModelPatcher.partially_unload
+    is_clip_model = getattr(self, "is_clip", False)
+    ## TODO - I do not believe this code is needed and needs to be flagged for proof it is needed
+    # Check for valid cache
+    allocations_match = (
+        hasattr(self, "_distorch_last_allocations")
+        and self._distorch_last_allocations == allocations
+    )
+    cache_exists = hasattr(self, "_distorch_cached_assignments")
+
+    if cache_exists and allocations_match and not unpatch_weights and not force_patch_weights:
+        device_assignments = self._distorch_cached_assignments
+        logger.debug(
+            f"[MultiGPU DisTorch V2] Reusing cached analysis for {type(inner_model).__name__}"
         )
-        comfy.model_patcher.ModelPatcher.partially_load = new_partially_load
-        comfy.model_patcher.ModelPatcher._distorch_patched = True
-        logger.info("[MultiGPU Core Patching] Successfully patched ModelPatcher.partially_load")
+    else:
+        device_assignments = analyze_safetensor_loading(
+            self, allocations, is_clip=is_clip_model
+        )  ## This should be the only required line - that is how it worked previous release so if it doesn't it is Comfy changes
+        self._distorch_cached_assignments = device_assignments
+        self._distorch_last_allocations = allocations
+
+    model_original_dtype = comfy.utils.weight_dtype(self.model.state_dict())
+    high_precision_loras = getattr(self.model, "_distorch_high_precision_loras", True)
+    # Use standard ComfyUI load list - the device comparison fix ensures we don't crash
+    loading = self._load_list()
+    loading.sort(reverse=True)
+    for item in loading:
+        module_size, module_name, module_object, _params = unpack_load_item(item)
+        if hasattr(module_object, "_distorch_previous_cast"):
+            module_object.comfy_cast_weights = module_object._distorch_previous_cast
+            del module_object._distorch_previous_cast
+        if (
+            not unpatch_weights
+            and hasattr(module_object, "comfy_patched_weights")
+            and module_object.comfy_patched_weights is True
+        ):
+            block_target_device = device_assignments["block_assignments"].get(
+                module_name, device_to
+            )
+            current_module_device = None
+            try:
+                if any(p.numel() > 0 for p in module_object.parameters(recurse=False)):
+                    current_module_device = next(module_object.parameters(recurse=False)).device
+            except StopIteration:
+                pass
+
+            if current_module_device is not None and str(current_module_device) != str(
+                block_target_device
+            ):
+                logger.debug(
+                    f"[MultiGPU DisTorch V2] Moving already patched {module_name} to {block_target_device}"
+                )
+                module_object.to(block_target_device)
+
+            mem_counter += module_size
+            continue
+
+        weight_key = f"{module_name}.weight"
+        bias_key = f"{module_name}.bias"
+        block_target_device = device_assignments["block_assignments"].get(module_name, device_to)
+        has_patches = weight_key in self.patches or bias_key in self.patches
+        # Only LoRA arithmetic requires staging on compute. Keep packed
+        # donor tensors and their scales together on their destination.
+        module_object.to(device_to if has_patches else block_target_device)
+
+        if weight_key in self.patches:
+            self.patch_weight_to_device(weight_key, device_to=device_to)
+        if weight_key in self.weight_wrapper_patches:
+            module_object.weight_function.extend(self.weight_wrapper_patches[weight_key])
+
+        if bias_key in self.patches:
+            self.patch_weight_to_device(bias_key, device_to=device_to)
+        if bias_key in self.weight_wrapper_patches:
+            module_object.bias_function.extend(self.weight_wrapper_patches[bias_key])
+
+        if (
+            not high_precision_loras
+            and block_target_device == "cpu"
+            and has_patches
+            and model_original_dtype in [torch.float8_e4m3fn, torch.float8_e5m2]
+        ):
+            for param_name, param in module_object.named_parameters():
+                if param.dtype.is_floating_point:
+                    cast_data = comfy.float.stochastic_rounding(param.data, torch.float8_e4m3fn)
+                    new_param = torch.nn.Parameter(cast_data.to(torch.float8_e4m3fn))
+                    new_param.requires_grad = param.requires_grad
+                    setattr(module_object, param_name, new_param)
+                    logger.debug(
+                        f"[MultiGPU DisTorch V2] Cast {module_name}.{param_name} to FP8 for CPU storage"
+                    )
+
+        if torch.device(block_target_device) != torch.device(device_to):
+            if has_patches:
+                module_object.to(block_target_device)
+            module_object.comfy_cast_weights = True
+
+        # Mark as patched and update memory counter
+        module_object.comfy_patched_weights = True
+        mem_counter += module_size
+
+    self.model.current_weight_patches_uuid = self.patches_uuid
+
+    self.model.device = device_to
+    # Core's counter covers load_device only. Donor storage is tracked separately.
+    resident = resident_storage_bytes(self.model).get(torch.device(device_to), 0)
+    self.model.model_loaded_weight_memory = resident
+
+    logger.info("[MultiGPU DisTorch V2] DisTorch loading completed.")
+    logger.info(f"[MultiGPU DisTorch V2] Total memory: {mem_counter / (1024 * 1024):.2f}MB")
+
+    return resident - previously_loaded
 
 
 def _extract_clip_head_blocks(raw_block_list, compute_device):

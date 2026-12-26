@@ -22,19 +22,8 @@ class DistributedMemoryTests(unittest.TestCase):
         return SimpleNamespace(parameters=lambda: iter(parameters), buffers=lambda: iter(buffers))
 
     def test_missing_plan_defers_partial_eviction_to_core_detach(self):
-        core = Mock(return_value=123)
-        unload = self.module.preserve_fixed_placement(core)
         patcher = SimpleNamespace(model=SimpleNamespace())
-        for meta in (None, {}, {"full_allocation": ""}):
-            patcher.model._distorch_v2_meta = meta
-            self.assertEqual(unload(patcher, "cpu", memory_to_free=100), 123)
-            core.assert_called_once_with(
-                patcher, "cpu", memory_to_free=100, force_patch_weights=False
-            )
-            core.reset_mock()
-        patcher.model._distorch_v2_meta = {"full_allocation": "#cuda:0;4;cpu"}
-        self.assertEqual(unload(patcher, "cpu", 100), 0)
-        core.assert_not_called()
+        self.assertEqual(self.module.fixed_partial_unload(patcher, "cpu", 100), 0)
 
     def test_partial_offload_skips_existing_donors_ties_and_adapters(self):
         device = torch.device("cuda:0")
@@ -116,11 +105,12 @@ class DistributedMemoryTests(unittest.TestCase):
 
     def loaded(self, device, resident, freed, metadata=True):
         inner = self.model([self.tensor(resident, freed, id(freed))])
-        if metadata:
-            inner._distorch_v2_meta = {"full_allocation": "#cuda:0;6;cuda:1"}
         loaded = SimpleNamespace(
             device=device, model=SimpleNamespace(model=inner), is_dead=lambda: False
         )
+
+        if metadata:
+            loaded.model._distorch_v2_meta = {"full_allocation": "#cuda:0;6;cuda:1"}
 
         def unload():
             self.free += freed

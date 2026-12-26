@@ -70,7 +70,7 @@ registry contract. Dynamic logger methods use an explicit `Any` boundary.
 DisTorch uses the core VRAM state and full-load override to select the weight
 budget. ComfyUI 0.50.0 removed the separate low-VRAM availability flag.
 The regression suite covers all four scheduling branches and forced full loads.
-All 63 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 64 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The quality workflow checks both the latest stable release and the upstream
 default branch weekly and on push, pull request or manual dispatch. It
 inspects native API signatures before registering the fork and checks stacked
@@ -92,6 +92,29 @@ AIMDO initialization and headroom. Missing or unverified contexts fall back
 to the legacy patcher. Empty allocations skip DisTorch hook installation.
 For explicit splits, loaders exposing `disable_dynamic` use that option.
 Other safetensor loaders still require a scoped patcher override.
+
+### Scope of core integrations
+
+Fixed placement belongs to a patcher instance. The core `ON_CLONE`
+callback copies its allocation policy and binds fresh handlers using weak
+references. A sibling patcher sharing the same weights keeps its own load
+and unload methods. The fork leaves `ModelPatcher` class methods and
+`soft_empty_cache` unchanged. Core cache clears no longer trigger a
+MultiGPU executor reset.
+
+Device selectors are temporarily replaced for explicit nondefault selections.
+Restoration includes provider failures and async suspension. WanVideo also
+restores provider module devices after a failed call. Sampler, CLIP and VAE
+runtime guards are installed only for alternate execution devices. Single
+GPU installations keep native stream selection, free-memory handling and
+quantized allocation dispatch.
+
+Two shared integration points remain in the ordinary single-GPU setup.
+The DynamicVRAM traversal guard covers deep core graphs at startup.
+The first fixed split installs a `load_models_gpu` dispatcher for per-device
+reservations and explicit ejection. Requests without a fixed patcher or
+fixed attachment continue through the previous loader. Multi-GPU systems
+retain cross-device eviction, stream and quantized allocation guards.
 
 Only cast-capable layers are eligible for donor placement. Unpatched blocks
 move directly to the assigned device, including packed weights and scales.

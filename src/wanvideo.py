@@ -1,6 +1,7 @@
 import copy
 import inspect
 import logging
+from functools import wraps
 from typing import Any
 
 import comfy.model_management as mm
@@ -12,6 +13,22 @@ from nodes import NODE_CLASS_MAPPINGS
 from .device_utils import get_device_list
 
 logger: Any = logging.getLogger("MultiGPU")
+
+
+def _preserve_device(fn):
+    """Provider failures and early returns must not change subsequent nodes."""
+
+    @wraps(fn)
+    def run(*args, **kwargs):
+        from . import get_current_device, set_current_device
+
+        previous = get_current_device()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            set_current_device(previous)
+
+    return run
 
 
 def _loader_module(loader) -> Any:
@@ -154,6 +171,7 @@ class WanVideoModelLoader:
     FUNCTION = "loadmodel"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def loadmodel(self, model, base_precision, compute_device, quantization, load_device, **kwargs):
         from . import set_current_device
 
@@ -165,22 +183,22 @@ class WanVideoModelLoader:
         if kwargs.get("extra_model") is None and vace_model is not None:
             kwargs["extra_model"] = vace_model
 
-        set_current_device(compute_device)
-        compute_device_to_be_patched = mm.get_torch_device()
-
-        loader_module.device = compute_device_to_be_patched
-
-        result = original_loader.loadmodel(
-            model,
-            base_precision,
-            load_device,
-            quantization,
-            **kwargs,
-        )
-
-        patcher = result[0]
-
         try:
+            set_current_device(compute_device)
+            compute_device_to_be_patched = mm.get_torch_device()
+
+            loader_module.device = compute_device_to_be_patched
+
+            result = original_loader.loadmodel(
+                model,
+                base_precision,
+                load_device,
+                quantization,
+                **kwargs,
+            )
+
+            patcher = result[0]
+
             return (patcher, compute_device)
 
         finally:
@@ -299,6 +317,7 @@ class WanVideoSampler:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "MultiGPU-aware sampler that ensures correct device for each model"
 
+    @_preserve_device
     def process(self, model, compute_device, **kwargs):
         from . import set_current_device
 
@@ -308,29 +327,29 @@ class WanVideoSampler:
         original_module_device = sampler_module.device
         original_module_offload_device = sampler_module.offload_device
 
-        set_current_device(compute_device)
-        compute_device_to_be_patched = mm.get_torch_device()
-        sampler_module.device = compute_device_to_be_patched
-
-        transformer = model.model.diffusion_model
-        transformer_options = model.model_options.get("transformer_options", {})
-        block_swap_args = transformer_options.get("block_swap_args")
-
-        multi_gpu_block_swap = block_swap_args is not None and "swap_device" in block_swap_args
-        offload_device_to_be_patched = None
-        if multi_gpu_block_swap and block_swap_args is not None:
-            swap_label = block_swap_args.get("swap_device")
-            logger.info(
-                f"[MultiGPU WanVideoWrapper][WanVideoSamplerMultiGPU] block swap enabled, swap device: {swap_label}"
-            )
-            offload_device_to_be_patched = torch.device(str(swap_label))
-            sampler_module.offload_device = offload_device_to_be_patched
-
-        if transformer is not None and offload_device_to_be_patched is not None:
-            transformer.offload_device = offload_device_to_be_patched
-            transformer.cache_device = offload_device_to_be_patched
-
         try:
+            set_current_device(compute_device)
+            compute_device_to_be_patched = mm.get_torch_device()
+            sampler_module.device = compute_device_to_be_patched
+
+            transformer = model.model.diffusion_model
+            transformer_options = model.model_options.get("transformer_options", {})
+            block_swap_args = transformer_options.get("block_swap_args")
+
+            multi_gpu_block_swap = block_swap_args is not None and "swap_device" in block_swap_args
+            offload_device_to_be_patched = None
+            if multi_gpu_block_swap and block_swap_args is not None:
+                swap_label = block_swap_args.get("swap_device")
+                logger.info(
+                    f"[MultiGPU WanVideoWrapper][WanVideoSamplerMultiGPU] block swap enabled, swap device: {swap_label}"
+                )
+                offload_device_to_be_patched = torch.device(str(swap_label))
+                sampler_module.offload_device = offload_device_to_be_patched
+
+            if transformer is not None and offload_device_to_be_patched is not None:
+                transformer.offload_device = offload_device_to_be_patched
+                transformer.cache_device = offload_device_to_be_patched
+
             return original_sampler.process(model, **kwargs)
         finally:
             sampler_module.device = original_module_device
@@ -369,6 +388,7 @@ class WanVideoTextEncode:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "Encodes text prompts into text embeddings. For rudimentary prompt travel you can input multiple prompts separated by '|', they will be equally spread over the video length"
 
+    @_preserve_device
     def process(
         self,
         positive_prompt,
@@ -437,6 +457,7 @@ class LoadWanVideoT5TextEncoder:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "Loads Wan text_encoder model from 'ComfyUI/models/LLM'"
 
+    @_preserve_device
     def loadmodel(self, model_name, precision, device=None, quantization="disabled"):
         from . import set_current_device
 
@@ -478,6 +499,7 @@ class LoadWanVideoClipTextEncoder:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "Loads Wan clip_vision model from 'ComfyUI/models/clip_vision'"
 
+    @_preserve_device
     def loadmodel(self, model_name, precision, device=None):
         from . import set_current_device
 
@@ -540,6 +562,7 @@ class WanVideoTextEncodeCached:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = """Encodes text prompts into text embeddings. This node loads and completely unloads the T5 after done, leaving no VRAM or RAM imprint."""
 
+    @_preserve_device
     def process(
         self,
         model_name,
@@ -606,6 +629,7 @@ class WanVideoTextEncodeSingle:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "Encodes text prompt into text embedding."
 
+    @_preserve_device
     def process(
         self,
         prompt,
@@ -666,6 +690,7 @@ class WanVideoVAELoader:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "Loads Wan VAE model from 'ComfyUI/models/vae'"
 
+    @_preserve_device
     def loadmodel(self, model_name, load_device=None, precision="fp16", compile_args=None):
         from . import set_current_device
 
@@ -705,6 +730,7 @@ class WanVideoTinyVAELoader:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "Loads Wan VAE model from 'ComfyUI/models/vae_approx'"
 
+    @_preserve_device
     def loadmodel(self, model_name, load_device=None, precision="fp16", parallel=False):
         from . import set_current_device
 
@@ -848,6 +874,7 @@ class WanVideoImageToVideoEncode:
     FUNCTION = "process"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def process(
         self,
         width,
@@ -877,18 +904,18 @@ class WanVideoImageToVideoEncode:
         original_module_device = encoder_module.device
         original_module_offload = encoder_module.offload_device
 
-        set_current_device(load_device)
-
-        compute_device_to_be_patched = mm.get_torch_device()
-        encoder_module.device = compute_device_to_be_patched
-
-        encoder_module.offload_device = mm.unet_offload_device()
-
-        if vae is None:
-            raise ValueError("A VAE is required")
-        inner_vae = vae[0]
-
         try:
+            set_current_device(load_device)
+
+            compute_device_to_be_patched = mm.get_torch_device()
+            encoder_module.device = compute_device_to_be_patched
+
+            encoder_module.offload_device = mm.unet_offload_device()
+
+            if vae is None:
+                raise ValueError("A VAE is required")
+            inner_vae = vae[0]
+
             return original_encoder.process(
                 width,
                 height,
@@ -993,6 +1020,7 @@ class WanVideoDecode:
     FUNCTION = "decode"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def decode(
         self,
         vae,
@@ -1011,11 +1039,11 @@ class WanVideoDecode:
         decode_module = _loader_module(original_decode)
         original_module_device = decode_module.device
 
-        set_current_device(load_device)
-        compute_device_to_be_patched = mm.get_torch_device()
-        decode_module.device = compute_device_to_be_patched
-
         try:
+            set_current_device(load_device)
+            compute_device_to_be_patched = mm.get_torch_device()
+            decode_module.device = compute_device_to_be_patched
+
             return original_decode.decode(
                 vae[0],
                 samples,
@@ -1106,6 +1134,7 @@ class WanVideoVACEEncode:
     FUNCTION = "process"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def process(
         self,
         vae,
@@ -1128,11 +1157,11 @@ class WanVideoVACEEncode:
         encode_module = _loader_module(original_encode)
         original_module_device = encode_module.device
 
-        set_current_device(load_device)
-        compute_device_to_be_patched = mm.get_torch_device()
-        encode_module.device = compute_device_to_be_patched
-
         try:
+            set_current_device(load_device)
+            compute_device_to_be_patched = mm.get_torch_device()
+            encode_module.device = compute_device_to_be_patched
+
             return original_encode.process(
                 vae[0],
                 width,
@@ -1237,6 +1266,7 @@ class WanVideoEncode:
     FUNCTION = "encode"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def encode(
         self,
         vae,
@@ -1257,11 +1287,11 @@ class WanVideoEncode:
         encode_module = _loader_module(original_encode)
         original_module_device = encode_module.device
 
-        set_current_device(load_device)
-        compute_device_to_be_patched = mm.get_torch_device()
-        encode_module.device = compute_device_to_be_patched
-
         try:
+            set_current_device(load_device)
+            compute_device_to_be_patched = mm.get_torch_device()
+            encode_module.device = compute_device_to_be_patched
+
             return original_encode.encode(
                 vae[0],
                 image,
@@ -1347,6 +1377,7 @@ class WanVideoClipVisionEncode:
     FUNCTION = "process"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def process(
         self,
         clip_vision,
@@ -1368,11 +1399,11 @@ class WanVideoClipVisionEncode:
         encode_module = _loader_module(original_encode)
         original_module_device = encode_module.device
 
-        set_current_device(load_device)
-        compute_device_to_be_patched = mm.get_torch_device()
-        encode_module.device = compute_device_to_be_patched
-
         try:
+            set_current_device(load_device)
+            compute_device_to_be_patched = mm.get_torch_device()
+            encode_module.device = compute_device_to_be_patched
+
             return original_encode.process(
                 clip_vision[0],
                 image_1,
@@ -1431,6 +1462,7 @@ class WanVideoControlnetLoader:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "MultiGPU-aware ControlNet loader for WanVideo models"
 
+    @_preserve_device
     def loadmodel(self, model, base_precision, load_device, quantization, device):
         from . import set_current_device
 
@@ -1464,6 +1496,7 @@ class FantasyTalkingModelLoader:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "MultiGPU-aware FantasyTalking model loader"
 
+    @_preserve_device
     def loadmodel(self, model, base_precision, device):
         from . import set_current_device
 
@@ -1504,6 +1537,7 @@ class Wav2VecModelLoader:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "MultiGPU-aware Wav2Vec model loader"
 
+    @_preserve_device
     def loadmodel(self, model, base_precision, load_device, device):
         from . import set_current_device
 
@@ -1541,6 +1575,7 @@ class DownloadAndLoadWav2VecModel:
     CATEGORY = "multigpu/WanVideoWrapper"
     DESCRIPTION = "MultiGPU-aware downloadable Wav2Vec model loader"
 
+    @_preserve_device
     def loadmodel(self, model, base_precision, load_device, device):
         from . import set_current_device
 
@@ -1594,6 +1629,7 @@ class WanVideoUni3C_ControlnetLoader:
     FUNCTION = "loadmodel"
     CATEGORY = "multigpu/WanVideoWrapper"
 
+    @_preserve_device
     def loadmodel(
         self,
         model,

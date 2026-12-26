@@ -168,7 +168,7 @@ class CheckpointAPITests(unittest.TestCase):
                 self.placement,
                 {"unet_allocation": "#cuda:1;4;cpu", "eject_models": eject},
             )
-            self.assertEqual(model.model._distorch_v2_meta["eject_models"], eject)
+            self.assertEqual(model._distorch_v2_meta["eject_models"], eject)
 
     def test_empty_clip_allocation_preserves_dynamic_encoder_loading(self):
         self.loader.load_checkpoint_with_placement(

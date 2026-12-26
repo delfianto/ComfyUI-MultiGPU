@@ -198,6 +198,30 @@ def check_module_exists(module_path):
 current_device = mm.get_torch_device()
 current_text_encoder_device = mm.text_encoder_device()
 current_unet_offload_device = mm.unet_offload_device()
+_selector_defaults = {
+    "get_torch_device": current_device,
+    "text_encoder_device": current_text_encoder_device,
+    "unet_offload_device": current_unet_offload_device,
+}
+_saved_selectors = {}
+
+
+def _route_selector(name, device, override):
+    """Restore the provider we found when an explicit device scope ends."""
+    active = getattr(mm, name)
+    if str(device) == str(_selector_defaults[name]):
+        saved = _saved_selectors.pop(name, None)
+        if active is override and saved is not None:
+            setattr(mm, name, saved)
+    elif active is not override:
+        if name != "unet_offload_device" and str(device) != str(
+            _selector_defaults["get_torch_device"]
+        ):
+            _enable_runtime_guards()
+        _saved_selectors[name] = active
+        setattr(mm, name, override)
+
+
 _aimdo_readiness_cache = {}
 _aimdo_readiness_warning_keys = set()
 _aimdo_legacy_fallback_devices = set()
@@ -207,6 +231,7 @@ def set_current_device(device):
     """Set the current device context for MultiGPU operations."""
     global current_device
     current_device = device
+    _route_selector("get_torch_device", device, get_torch_device_patched)
     logger.debug(f"[MultiGPU Initialization] current_device set to: {device}")
 
 
@@ -214,6 +239,7 @@ def set_current_text_encoder_device(device):
     """Set the current text encoder device context for CLIP models."""
     global current_text_encoder_device
     current_text_encoder_device = device
+    _route_selector("text_encoder_device", device, text_encoder_device_patched)
     logger.debug(f"[MultiGPU Initialization] current_text_encoder_device set to: {device}")
 
 
@@ -221,6 +247,7 @@ def set_current_unet_offload_device(device):
     """Set the current UNet offload device context."""
     global current_unet_offload_device
     current_unet_offload_device = device
+    _route_selector("unet_offload_device", device, unet_offload_device_patched)
     logger.debug(f"[MultiGPU Initialization] current_unet_offload_device set to: {device}")
 
 
@@ -581,18 +608,8 @@ def _patch_comfy_sample_runtime_device():
         logger.info("[MultiGPU] Patched comfy.sample.sample_custom with runtime device guard")
 
 
-logger.info(
-    "[MultiGPU Core Patching] Patching mm.get_torch_device, mm.text_encoder_device, mm.unet_offload_device"
-)
-logger.info(f"[MultiGPU DEBUG] Initial current_device: {current_device}")
-logger.info(f"[MultiGPU DEBUG] Initial current_text_encoder_device: {current_text_encoder_device}")
-logger.info(f"[MultiGPU DEBUG] Initial current_unet_offload_device: {current_unet_offload_device}")
-
-mm.get_torch_device = get_torch_device_patched
-mm.text_encoder_device = text_encoder_device_patched
-mm.unet_offload_device = unet_offload_device_patched
-_patch_model_management_current_stream()
-_patch_comfy_sample_runtime_device()
+if torch.cuda.device_count() > 1:
+    _patch_model_management_current_stream()
 _initialize_aimdo_visible_cuda_devices()
 
 from .checkpoint_multigpu import (
@@ -902,6 +919,13 @@ from .clip_runtime_device_guard import (
 # Install before any workflow executes, including DisTorch2 and core-only CLIP loaders.
 register_clip_dynamic_load_list_guard()
 
-install_clip_runtime_device_guard(multigpu_runtime_device_guard)
 
-install_vae_runtime_device_guard(multigpu_runtime_device_guard)
+def _enable_runtime_guards():
+    """Only alternate execution devices need sampler and codec routing."""
+    _patch_comfy_sample_runtime_device()
+    install_clip_runtime_device_guard(multigpu_runtime_device_guard)
+    install_vae_runtime_device_guard(multigpu_runtime_device_guard)
+
+
+if torch.cuda.device_count() > 1 or str(current_text_encoder_device) != str(current_device):
+    _enable_runtime_guards()

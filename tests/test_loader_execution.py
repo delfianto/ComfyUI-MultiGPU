@@ -103,6 +103,31 @@ class LoaderExecutionTests(unittest.TestCase):
         self.assertIs(self.patcher.CoreModelPatcher, self.core)
         self.assertEqual(self.cuda, 0)
 
+    def test_wan_provider_failure_restores_both_device_selectors(self):
+        provider = SimpleNamespace(device="cuda:0")
+
+        def fail(*_args, **_kwargs):
+            self.assertEqual(provider.device, "cuda:1")
+            raise RuntimeError("provider failed")
+
+        nodes = SimpleNamespace(
+            NODE_CLASS_MAPPINGS={"WanVideoModelLoader": lambda: SimpleNamespace(loadmodel=fail)}
+        )
+        with patch.dict(sys.modules, {"nodes": nodes, "folder_paths": ModuleType("folder_paths")}):
+            wan = load_module("wanvideo")
+            with (
+                patch.object(wan, "_loader_module", return_value=provider),
+                patch.object(
+                    wan.mm, "get_torch_device", self.package.get_current_device, create=True
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "provider failed"):
+                    wan.WanVideoModelLoader().loadmodel(
+                        "model", "fp16", "cuda:1", "disabled", "cpu"
+                    )
+        self.assertEqual(provider.device, "cuda:0")
+        self.assert_restored()
+
     def test_florence_selects_text_encoder_and_restores_both_device_scopes(self):
         for asynchronous in (False, True):
             for fail in (False, True):
@@ -185,7 +210,7 @@ class LoaderExecutionTests(unittest.TestCase):
                         if distributed:
                             self.assertIn(
                                 "cuda:1;1.0;cpu",
-                                result[0].model._distorch_v2_meta["full_allocation"],
+                                result[0]._distorch_v2_meta["full_allocation"],
                             )
                     self.assert_restored()
 
@@ -257,7 +282,7 @@ class LoaderExecutionTests(unittest.TestCase):
                             if distributed:
                                 self.assertIn(
                                     "cuda:1;1.0;cpu",
-                                    result[0].patcher.model._distorch_v2_meta["full_allocation"],
+                                    result[0].patcher._distorch_v2_meta["full_allocation"],
                                 )
                         self.assert_restored()
 
@@ -281,7 +306,7 @@ class LoaderExecutionTests(unittest.TestCase):
 
         node = self.node("override_class_with_distorch_safetensor_v2", load)
         (model,) = node.override(compute_device="cuda:0", expert_mode_allocations=" AUTO ")
-        self.assertFalse(hasattr(model.model, "_distorch_v2_meta"))
+        self.assertFalse(hasattr(model, "_distorch_v2_meta"))
         with self.assertRaisesRegex(ValueError, "CPU donor"):
             node.override(
                 compute_device="cuda:0", expert_mode_allocations="auto", donor_device="cuda:1"
@@ -306,17 +331,20 @@ class LoaderExecutionTests(unittest.TestCase):
 
     def test_async_setup_failure_and_empty_allocation_restore_core_alias(self):
         async def exercise():
+            expected = self.core
+
             async def load(_self, **_kwargs):
-                self.assertIs(self.patcher.CoreModelPatcher, self.core)
+                self.assertIs(self.patcher.CoreModelPatcher, expected)
                 await asyncio.sleep(0)
-                self.assertIs(self.patcher.CoreModelPatcher, self.core)
+                self.assertIs(self.patcher.CoreModelPatcher, expected)
                 return (SimpleNamespace(model=SimpleNamespace()),)
 
             node = self.node("override_class_with_distorch_safetensor_v2", load)
             result = await node.override(compute_device="cuda:1", virtual_vram_gb=0.0)
             self.registration.assert_not_called()
-            self.assertFalse(hasattr(result[0].model, "_distorch_v2_meta"))
+            self.assertFalse(hasattr(result[0], "_distorch_v2_meta"))
             self.assert_restored()
+            expected = self.legacy
             self.registration.side_effect = ValueError("setup failure")
             with self.assertRaisesRegex(ValueError, "setup failure"):
                 await node.override(compute_device="cuda:1", virtual_vram_gb=1.0)
