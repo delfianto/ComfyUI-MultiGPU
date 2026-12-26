@@ -1139,7 +1139,7 @@ class ProviderIntegrationTests(unittest.TestCase):
 
         expected_nodes = set(all_mappings)
         doc_stems = {p.stem for p in web_docs_dir.glob("*.md")}
-        self.assertEqual(len(expected_nodes), 122)
+        self.assertEqual(len(expected_nodes), 123)
         self.assertEqual(doc_stems, expected_nodes)
         self.assertEqual(set(catalog.DISPLAY_NAMES), expected_nodes)
 
@@ -1153,7 +1153,7 @@ class ProviderIntegrationTests(unittest.TestCase):
         }
         active_ids = expected_nodes - deprecated_ids
         self.assertEqual(len(deprecated_ids), 44)
-        self.assertEqual(len(active_ids), 78)
+        self.assertEqual(len(active_ids), 79)
         for nid in deprecated_ids:
             self.assertTrue(
                 nid.endswith(("DisTorch2MultiGPU", "DisTorchMultiGPU")) or nid == "UNetLoaderLP",
@@ -1189,6 +1189,8 @@ class ProviderIntegrationTests(unittest.TestCase):
         self.assertTrue(ui_ext.is_file())
         ui_source = ui_ext.read_text(encoding="utf-8")
         self.assertIn("ComfyUI.MultiGPU.ProgressiveUI", ui_source)
+        self.assertIn("UNETLoaderPipelineMultiGPU", ui_source)
+        self.assertIn("SECTION_LAYOUTS", ui_source)
         self.assertIn("MultiGPUDevicePlan", ui_source)
         self.assertIn("mgpu_pin_local", ui_source)
 

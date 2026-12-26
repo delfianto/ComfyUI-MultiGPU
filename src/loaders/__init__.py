@@ -64,3 +64,6 @@ from .factories import (
 from .factories import (
     override_class_with_distorch_safetensor_v2_clip_no_device as override_class_with_distorch_safetensor_v2_clip_no_device,
 )
+from .pipeline import (
+    UNETLoaderPipelineMultiGPU as UNETLoaderPipelineMultiGPU,
+)

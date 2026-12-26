@@ -4,6 +4,7 @@ from typing import Any
 
 DISPLAY_NAMES: dict[str, str] = {
     # Core loaders (multigpu/core)
+    "UNETLoaderPipelineMultiGPU": "Load Pipeline (MultiGPU)",
     "CheckpointLoaderSimpleMultiGPU": "Load Checkpoint (MultiGPU)",
     "CheckpointLoaderAdvancedMultiGPU": "Load Checkpoint Advanced (MultiGPU)",
     "ImageOnlyCheckpointLoaderMultiGPU": "Load Checkpoint Image-Only (MultiGPU)",

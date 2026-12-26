@@ -6,8 +6,8 @@ Personal fork of the archived [pollockjj/ComfyUI-MultiGPU](https://github.com/po
 
 - **Native ComfyUI 0.50 integration without global monkey-patching**: Core selectors (`get_torch_device`, `text_encoder_device`), `load_models_gpu`, `soft_empty_cache`, and `ModelPatcher` class methods keep their original identities. Placement uses task-local `ContextVar` scopes, instance callbacks, and native patcher retargeting.
 - **Unified single-loader UI with progressive disclosure**: Every `ModelPatcher`-backed `*MultiGPU` loader now unifies single-device placement (`device`) and DisTorch2 layer sharding (`offload_mode`: `auto`, `virtual_vram`, or `expert`) in one compact node. In the default `auto` mode, the frontend extension (`docs/web/js/multigpu_ui.js`) collapses sharding sliders into a compact native-sized card while preserving ComfyUI's AIMDO DynamicVRAM path; switching `offload_mode` reveals `virtual_vram_gb` / `donor_device` or `expert_mode_allocations` in place without rewiring links.
-- **Centralized `MultiGPU Hardware Settings` + `DistributeModelDisTorch2` utilities**: Adds **MultiGPU Hardware Settings** (`MultiGPUDevicePlan`) under `multigpu/utilities` to manage `unet`, `clip`, `vae`, and `aux` GPU assignments and DisTorch2 offload settings from **one master card** across large graphs (zero-wire live canvas sync with per-node pin overrides, plus an optional `plan` `MULTIGPU_PLAN` link socket for API scripts and subgraphs), alongside **Distribute Model / CLIP / VAE (DisTorch2)** (`DistributeModelDisTorch2`) for routing stock/unwrapped loaders. Exports human-readable `NODE_DISPLAY_NAME_MAPPINGS` + `SEARCH_ALIASES` across all 122 nodes, organizes menus into `multigpu/{core,specialty,utilities,ecosystem/*}`, and marks the 44 redundant `*DisTorch2MultiGPU` / `*DisTorchMultiGPU` / `UNetLoaderLP` classes `DEPRECATED = True` under `multigpu/legacy`.
-- **Full ComfyUI 0.50 core and `comfy_extras` coverage (54 nodes: 29 active + 25 legacy aliases)**: Diffusion UNets, single through quadruple CLIPs, VAEs, advanced/simple/image-only/unCLIP checkpoints, ControlNets, LTXAV text & audio VAEs, native audio encoders, model patches, latent & spatial upscalers, RAFT optical flow, RIFE frame interpolation, Depth Anything 3, MoGe, background removal, SAM3D Body, `MultiGPUDevicePlan`, `DeviceSelectorMultiGPU`, and `DistributeModelDisTorch2`.
+- **Sectioned All-in-One `Load Pipeline (MultiGPU)` + `MultiGPU Hardware Settings`**: Adds **Load Pipeline (MultiGPU)** (`UNETLoaderPipelineMultiGPU`) under `multigpu/core` — unifying Diffusion Weight (`.safetensors` + `.gguf`), 1-to-4 Text Encoders (`.safetensors` + `.gguf`), VAE, per-section collapsible hardware/DisTorch2 settings, and wireless `aux_device` canvas sync in **one visually sectioned initial card** outputting `(MODEL, CLIP, VAE, plan)` (with per-component memoization and click-to-fold section headers). Also includes **MultiGPU Hardware Settings** (`MultiGPUDevicePlan`) and **Distribute Model / CLIP / VAE (DisTorch2)** (`DistributeModelDisTorch2`) under `multigpu/utilities`, exports human-readable `NODE_DISPLAY_NAME_MAPPINGS` + `SEARCH_ALIASES` across all 123 nodes, and marks the 44 redundant `*DisTorch2MultiGPU` / `*DisTorchMultiGPU` / `UNetLoaderLP` classes `DEPRECATED = True` under `multigpu/legacy`.
+- **Full ComfyUI 0.50 core and `comfy_extras` coverage (55 nodes: 30 active + 25 legacy aliases)**: `UNETLoaderPipelineMultiGPU`, diffusion UNets, single through quadruple CLIPs, VAEs, advanced/simple/image-only/unCLIP checkpoints, ControlNets, LTXAV text & audio VAEs, native audio encoders, model patches, latent & spatial upscalers, RAFT optical flow, RIFE frame interpolation, Depth Anything 3, MoGe, background removal, SAM3D Body, `MultiGPUDevicePlan`, `DeviceSelectorMultiGPU`, and `DistributeModelDisTorch2`.
 - **Ecosystem custom-node providers (68 optional nodes: 49 active + 19 legacy aliases across 15 packs)**: Dynamic schema-delegating adapters for `ComfyUI-GGUF`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, `ausboss-nodes` (FlashVSR 1.3B & LaMa), `ComfyUI-WanVideoWrapper`, `ComfyUI-Florence2`, `ComfyUI-MMAudio`, `PuLID_ComfyUI`, and legacy packs (`ComfyUI-LTXVideo`, `ComfyUI_bitsandbytes_NF4`, `x-flux-comfyui`).
 
 ## Scope and disclaimer
@@ -29,6 +29,7 @@ Keep only one MultiGPU checkout in `custom_nodes/` so duplicate node names or le
 
 | Use case | Recommended node & settings |
 | --- | --- |
+| Load Diffusion + Text Encoder(s) + VAE + GPU/offload settings in one clean initial block | Use `UNETLoaderPipelineMultiGPU` (**Load Pipeline (MultiGPU)**, `multigpu/core`) — visually divided into **Weight**, **Text Encoder**, **VAE**, and **Sync & Auxiliary** sections with click-to-fold headers and inline sharding drawers. |
 | Control GPU & offload assignments for an entire large workflow in one place | Drop `MultiGPUDevicePlan` (**MultiGPU Hardware Settings**, `multigpu/utilities`) on the canvas (`auto_sync_canvas = True`); edit any individual loader directly to pin a local override, or wire its `plan` output in API workflows. |
 | Pin a UNet, encoder, VAE, or detector to another GPU or CPU (native DynamicVRAM) | Use `*MultiGPU` (`UNETLoaderMultiGPU`, `CLIPLoaderMultiGPU`, `VAELoaderMultiGPU`, `UltralyticsDetectorProviderMultiGPU`, `SAMLoaderMultiGPU`), pick `device` (`cuda:0`, `cuda:1`, `cpu`), and leave `offload_mode` on `auto`. |
 | Place checkpoint UNet, CLIP, and VAE on separate devices (with optional sharding) | Use `CheckpointLoaderAdvancedMultiGPU` (or `CheckpointLoaderKJMultiGPU`) to pick `unet_device`, `clip_device`, and `vae_device` independently, and set `unet_offload_mode` / `clip_offload_mode` if sharding is needed. |
@@ -41,7 +42,7 @@ Keep only one MultiGPU checkout in `custom_nodes/` so duplicate node names or le
 
 | Menu category | Active | Legacy (hidden) | Source module |
 | --- | ---: | ---: | --- |
-| `multigpu/core` & `multigpu/specialty` & `multigpu/utilities` | 29 | 25 | `src/loaders/core_nodes.py`, `src/loaders/checkpoints.py` |
+| `multigpu/core` & `multigpu/specialty` & `multigpu/utilities` | 30 | 25 | `src/loaders/pipeline.py`, `src/loaders/core_nodes.py`, `src/loaders/checkpoints.py` |
 | `multigpu/ecosystem/gguf` (`ComfyUI-GGUF` / `ComfyUI-GGUF-Loader`) | 6 | 12 | `src/providers/gguf.py` |
 | `multigpu/ecosystem/wanvideo` (`ComfyUI-WanVideoWrapper`) | 20 | 0 | `src/providers/wanvideo.py` |
 | `multigpu/ecosystem/kjnodes` (`ComfyUI-KJNodes`) | 4 | 4 | `src/providers/kjnodes.py` |
@@ -51,7 +52,7 @@ Keep only one MultiGPU checkout in `custom_nodes/` so duplicate node names or le
 | `multigpu/ecosystem/vae_utils` (`ComfyUI-VAE-Utils`) | 1 | 1 | `src/providers/vae_utils.py` |
 | `multigpu/ecosystem/llama_cpp` (`ComfyUI-llama-cpp_vllm`) | 1 | 0 | `src/providers/llama_cpp.py` |
 | `multigpu/ecosystem/{florence2,mmaudio,pulid,ltxvideo,nf4,xlabs}` | 11 | 0 | `src/providers/optional_packs.py` |
-| **Total** | **78** | **44** | **122 registered classes** |
+| **Total** | **79** | **44** | **123 registered classes** |
 
 ## Documentation
 

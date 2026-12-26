@@ -57,7 +57,7 @@ flowchart TD
     Entry["__init__.py & src/__init__.py (Public Facade)"]
 
     subgraph Loaders["src/loaders/ (Core & comfy_extras Wrappers)"]
-        CN["core_nodes.py (54 Core, Specialty & Utility Mappings)"]
+        CN["core_nodes.py & pipeline.py (55 Core, Pipeline, Specialty & Utility Mappings)"]
         CK["checkpoints.py (Independent UNet / CLIP / VAE Placement)"]
         FA["factories.py (Unified MultiGPU + Legacy DisTorch Factories)"]
         CA["catalog.py (Display Names & Search Aliases)"]
@@ -105,7 +105,7 @@ flowchart TD
 | --- | --- | --- |
 | `src/runtime/` | `context.py`, `devices.py`, `p2p.py`, `routing.py`, `dynamic_traversal.py`, `diagnostics.py` | Task-local device `ContextVar`s, `torch.cuda.set_device` scopes, AIMDO context readiness checks, CUDA P2P probing, instance-level output routing, and non-recursive `_load_list` fallback for models deeper than 200 levels. |
 | `src/distorch/` | `safetensors.py`, `donor_memory.py`, `lora_policy.py`, `memory_math.py`, `compatibility.py` | Unique parameter/scale byte accounting, allocation-string parsing, leaf-module assignment across compute and donor devices, donor VRAM eviction, partial CPU eviction, cross-GPU quantized metadata allocation guards, and LoRA policy selection. |
-| `src/loaders/` | `factories.py`, `execution.py`, `checkpoints.py`, `core_nodes.py`, `catalog.py` | V3-to-V1 node normalization, unified `*MultiGPU` `offload_mode` sharding, centralized `MultiGPUDevicePlan` (`MULTIGPU_PLAN`) + `DistributeModelDisTorch2` utilities, `NODE_DISPLAY_NAME_MAPPINGS` & `SEARCH_ALIASES`, task-isolated sync/async execution, multi-pass independent checkpoint placement, and registration of all 54 core, `comfy_extras`, and utility nodes. |
+| `src/loaders/` | `pipeline.py`, `factories.py`, `execution.py`, `checkpoints.py`, `core_nodes.py`, `catalog.py` | V3-to-V1 node normalization, unified sectioned `UNETLoaderPipelineMultiGPU`, `*MultiGPU` `offload_mode` sharding, centralized `MultiGPUDevicePlan` (`MULTIGPU_PLAN`) + `DistributeModelDisTorch2` utilities, `NODE_DISPLAY_NAME_MAPPINGS` & `SEARCH_ALIASES`, task-isolated sync/async execution, multi-pass independent checkpoint placement, and registration of all 55 core, `comfy_extras`, and utility nodes. |
 | `src/providers/` | `registry.py`, `_onnx.py`, `gguf.py`, `wanvideo.py`, `kandinsky_sr2.py`, `llama_cpp.py`, `impact.py`, `vae_utils.py`, `kjnodes.py`, `ausboss.py`, `optional_packs.py` | Tolerant directory discovery and isolated adapters for 15 third-party custom-node packs whose loaders or inference loops bypass standard `ModelPatcher` placement. |
 
 ---

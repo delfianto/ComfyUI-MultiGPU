@@ -16,6 +16,7 @@ Every `ModelPatcher`-backed `*MultiGPU` loader now combines single-device placem
 | `virtual_vram` | `device`, `virtual_vram_gb`, `donor_device`, `eject_models` *(+ `lora_mode` on `MODEL`/`CLIP` loaders)* | Offloads `virtual_vram_gb` GiB of cast-capable linear/conv layers from `device` onto `donor_device` (`cpu` or `cuda:1`). |
 | `expert` | `device`, `expert_mode_allocations`, `eject_models` *(+ `lora_mode` on `MODEL`/`CLIP` loaders)* | Splits layers across any number of GPUs and CPU RAM using an explicit byte, percentage, or capacity-fraction string. |
 
+- **`UNETLoaderPipelineMultiGPU` (`Load Pipeline (MultiGPU)`, `multigpu/core`)** unifies Diffusion Weight (`.safetensors` + `.gguf`), 1-to-4 Text Encoders (`.safetensors` + `.gguf`), VAE, and `aux_device` canvas sync into **one visually sectioned initial card** outputting `(MODEL, CLIP, VAE, plan)`, with pill headers, vertical breathing gaps, click-to-fold hardware rows, inline DisTorch2 sharding drawers, and per-component memoization.
 - **`MultiGPUDevicePlan` (`MultiGPU Hardware Settings`, `multigpu/utilities`)** centralizes `unet`, `clip`, `vae`, and `aux` device + offload settings into **one master card** for large graphs. With `auto_sync_canvas = True`, edits on the master card update matching unpinned `*MultiGPU` loaders across the canvas with zero wires; manually changing a widget on an individual loader automatically pins its local override (`mgpu_pin_local`, toggleable via right-click). Its `plan` (`MULTIGPU_PLAN`) output can also be wired to the optional `plan` socket on loaders for headless API pipelines or `Anything Everywhere` broadcasts.
 - **`CheckpointLoaderAdvancedMultiGPU`** provides independent `unet_device`, `clip_device`, and `vae_device` selectors plus independent `unet_offload_mode` and `clip_offload_mode` sections.
 - **`DistributeModelDisTorch2` (`multigpu/utilities`)** accepts `MODEL`, `CLIP`, and/or `VAE` outputs from any stock or unwrapped third-party loader and applies independent per-component device routing (`device`, `clip_device`, `vae_device`) and DisTorch2 sharding post-load.
@@ -69,6 +70,7 @@ Every node below exports a clean human-readable display name (`NODE_DISPLAY_NAME
 
 | Unified MultiGPU Loader | Legacy DisTorch2 Alias (`multigpu/legacy`) | Purpose |
 | --- | --- | --- |
+| [UNETLoaderPipelineMultiGPU](web/docs/UNETLoaderPipelineMultiGPU.md) | — | All-in-one sectioned loader for Diffusion (`.safetensors`/`.gguf`), 1–4 Text Encoders, VAE, and auxiliary GPU sync. |
 | [UNETLoaderMultiGPU](web/docs/UNETLoaderMultiGPU.md) | [UNETLoaderDisTorch2MultiGPU](web/docs/UNETLoaderDisTorch2MultiGPU.md) | Diffusion models (`models/diffusion_models`, FP16/BF16/FP8/INT8 ConvRot). |
 | [CLIPLoaderMultiGPU](web/docs/CLIPLoaderMultiGPU.md) | [CLIPLoaderDisTorch2MultiGPU](web/docs/CLIPLoaderDisTorch2MultiGPU.md) | Single text encoders (Qwen3-VL, Qwen3.5, Gemma, UMT5, T5, CLIP). |
 | [DualCLIPLoaderMultiGPU](web/docs/DualCLIPLoaderMultiGPU.md) | [DualCLIPLoaderDisTorch2MultiGPU](web/docs/DualCLIPLoaderDisTorch2MultiGPU.md) | Dual text encoders (FLUX, SDXL, SD3, Hunyuan). |

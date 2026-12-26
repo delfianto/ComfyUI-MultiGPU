@@ -30,6 +30,9 @@ from .loaders import (
     UNetLoaderLP as UNetLoaderLP,
 )
 from .loaders import (
+    UNETLoaderPipelineMultiGPU as UNETLoaderPipelineMultiGPU,
+)
+from .loaders import (
     build_core_node_mappings,
     build_display_name_mappings,
 )

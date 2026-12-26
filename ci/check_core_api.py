@@ -169,6 +169,7 @@ def main():
     if not donor:
         assert mm.cpu_state == mm.CPUState.CPU, "Stable API audit must use CPU mode"
     required = {
+        "UNETLoaderPipelineMultiGPU",
         "CheckpointLoaderAdvancedMultiGPU",
         "CheckpointLoaderAdvancedDisTorch2MultiGPU",
         "MultiGPUDevicePlan",

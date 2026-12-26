@@ -671,6 +671,7 @@ class SpecialtyLoaderTests(unittest.TestCase):
 
         registered = entry.NODE_CLASS_MAPPINGS
         display_names = entry.NODE_DISPLAY_NAME_MAPPINGS
+        self.assertIn("UNETLoaderPipelineMultiGPU", registered)
         self.assertIn("MultiGPUDevicePlan", registered)
         self.assertIn("DistributeModelDisTorch2", registered)
         self.assertEqual(set(display_names), set(registered))
@@ -838,3 +839,215 @@ class SpecialtyLoaderTests(unittest.TestCase):
         self.assertIn("cuda:0;3.0;cpu", plan_m._distorch_v2_meta["full_allocation"])
         self.assertEqual(plan_c.patcher.load_device, torch.device("cuda:1"))
         self.assertEqual(plan_v.patcher.load_device, torch.device("cpu"))
+
+    def test_pipeline_loader_unifies_unet_multi_clip_gguf_vae_and_memoizes_components(self):
+        load_counts = {"unet": 0, "unet_gguf": 0, "clip1": 0, "clip2": 0, "clip3": 0, "vae": 0}
+
+        def make_fake_patcher():
+            p: Any = SimpleNamespace(
+                model=SimpleNamespace(),
+                load_device=torch.device("cuda:0"),
+                offload_device=torch.device("cpu"),
+                is_dynamic=lambda: False,
+                add_callback_with_key=Mock(),
+                get_wrappers=Mock(return_value=()),
+                add_wrapper_with_key=Mock(),
+            )
+            p.clone = lambda: p
+            return p
+
+        class FakeUNETLoader:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {
+                    "required": {
+                        "unet_name": (["krea2.safetensors"],),
+                        "weight_dtype": (["default", "fp8_e4m3fn"],),
+                    }
+                }
+
+            FUNCTION = "load_unet"
+
+            def load_unet(self, unet_name, weight_dtype):
+                _ = unet_name, weight_dtype
+                load_counts["unet"] += 1
+                return (make_fake_patcher(),)
+
+        class FakeUnetGGUF:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {"required": {"unet_name": (["flux-q8.gguf"],)}}
+
+            FUNCTION = "load_unet"
+
+            def load_unet(self, unet_name):
+                _ = unet_name
+                load_counts["unet_gguf"] += 1
+                return (make_fake_patcher(),)
+
+        class FakeCLIP1:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {
+                    "required": {
+                        "clip_name": (["qwen3-vl.safetensors"],),
+                        "type": (["krea2", "flux"],),
+                    }
+                }
+
+            FUNCTION = "load_clip"
+
+            def load_clip(self, clip_name, type, device="default"):
+                _ = clip_name, type, device
+                load_counts["clip1"] += 1
+                return (SimpleNamespace(patcher=make_fake_patcher()),)
+
+        class FakeCLIP2:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {
+                    "required": {
+                        "clip_name1": (["clip_l.safetensors"],),
+                        "clip_name2": (["t5xxl.safetensors"],),
+                        "type": (["flux"],),
+                    }
+                }
+
+            FUNCTION = "load_clip"
+
+            def load_clip(self, clip_name1, clip_name2, type, device="default"):
+                _ = clip_name1, clip_name2, type, device
+                load_counts["clip2"] += 1
+                return (SimpleNamespace(patcher=make_fake_patcher()),)
+
+        class FakeCLIP3GGUF:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {
+                    "required": {
+                        "clip_name1": (["a.gguf"],),
+                        "clip_name2": (["b.safetensors"],),
+                        "clip_name3": (["c.safetensors"],),
+                    }
+                }
+
+            FUNCTION = "load_clip"
+
+            def load_clip(self, clip_name1, clip_name2, clip_name3):
+                _ = clip_name1, clip_name2, clip_name3
+                load_counts["clip3"] += 1
+                return (SimpleNamespace(patcher=make_fake_patcher()),)
+
+        class FakeVAELoader:
+            @classmethod
+            def INPUT_TYPES(cls):
+                _ = cls
+                return {"required": {"vae_name": (["wan.safetensors", "alt.safetensors"],)}}
+
+            FUNCTION = "load_vae"
+
+            def load_vae(self, vae_name):
+                _ = vae_name
+                load_counts["vae"] += 1
+                return (
+                    SimpleNamespace(
+                        patcher=make_fake_patcher(),
+                        first_stage_model=torch.nn.Conv2d(4, 3, 1),
+                        device=torch.device("cuda:0"),
+                        vae_dtype=torch.float32,
+                        working_dtypes=[torch.float32],
+                    ),
+                )
+
+        files = {
+            "diffusion_models": ["krea2.safetensors"],
+            "unet_gguf": ["flux-q8.gguf"],
+            "text_encoders": ["qwen3-vl.safetensors", "clip_l.safetensors", "t5xxl.safetensors"],
+            "clip_gguf": ["a.gguf"],
+            "vae": ["wan.safetensors", "alt.safetensors"],
+        }
+        folder: Any = ModuleType("folder_paths")
+        folder.get_filename_list = lambda kind: list(files.get(kind, ()))
+        nodes_mod: Any = ModuleType("nodes")
+        nodes_mod.NODE_CLASS_MAPPINGS = {
+            "UNETLoader": FakeUNETLoader,
+            "UnetLoaderGGUF": FakeUnetGGUF,
+            "CLIPLoader": FakeCLIP1,
+            "DualCLIPLoader": FakeCLIP2,
+            "TripleCLIPLoaderGGUF": FakeCLIP3GGUF,
+            "VAELoader": FakeVAELoader,
+        }
+        with patch.dict(sys.modules, {"folder_paths": folder, "nodes": nodes_mod}):
+            pipeline_mod = load_module("loaders.pipeline")
+            pipe_cls = pipeline_mod.UNETLoaderPipelineMultiGPU
+            schema = pipe_cls.INPUT_TYPES()
+            self.assertEqual(list(schema["required"])[0], "unet_name")
+            self.assertIn("flux-q8.gguf", schema["required"]["unet_name"][0])
+            self.assertIn("a.gguf", schema["required"]["clip_name"][0])
+            self.assertIn("plan", schema["optional"])
+
+            node = pipe_cls()
+            m1, c1, v1, p1 = node.load_pipeline(
+                unet_name="krea2.safetensors",
+                weight_dtype="default",
+                unet_device="cuda:0",
+                encoder_count="1",
+                clip_name="qwen3-vl.safetensors",
+                type="krea2",
+                clip_device="cuda:1",
+                vae_name="wan.safetensors",
+                vae_device="cuda:1",
+                aux_device="cuda:1",
+            )
+            self.assertEqual(m1.load_device, torch.device("cuda:0"))
+            self.assertEqual(c1.patcher.load_device, torch.device("cuda:1"))
+            self.assertEqual(v1.patcher.load_device, torch.device("cuda:1"))
+            self.assertEqual(p1["roles"]["aux"]["device"], "cuda:1")
+            self.assertEqual(load_counts["unet"], 1)
+            self.assertEqual(load_counts["clip1"], 1)
+            self.assertEqual(load_counts["vae"], 1)
+
+            # Changing only vae_name reuses cached UNet & CLIP without reloading them!
+            node.load_pipeline(
+                unet_name="krea2.safetensors",
+                weight_dtype="default",
+                unet_device="cuda:0",
+                encoder_count="1",
+                clip_name="qwen3-vl.safetensors",
+                type="krea2",
+                clip_device="cuda:1",
+                vae_name="alt.safetensors",
+                vae_device="cuda:1",
+                aux_device="cuda:1",
+            )
+            self.assertEqual(load_counts["unet"], 1)
+            self.assertEqual(load_counts["clip1"], 1)
+            self.assertEqual(load_counts["vae"], 2)
+
+            # GGUF UNet + Triple GGUF CLIP + skipped VAE ('none').
+            _, _, v_none, _ = node.load_pipeline(
+                unet_name="flux-q8.gguf",
+                unet_device="cuda:0",
+                encoder_count="3",
+                clip_name="a.gguf",
+                clip_name2="clip_l.safetensors",
+                clip_name3="t5xxl.safetensors",
+                clip_device="cuda:1",
+                vae_name="none",
+            )
+            self.assertEqual(load_counts["unet_gguf"], 1)
+            self.assertEqual(load_counts["clip3"], 1)
+            self.assertIsNone(v_none)
+
+            with self.assertRaisesRegex(ValueError, "non-'none' clip_name"):
+                node.load_pipeline(
+                    unet_name="krea2.safetensors",
+                    encoder_count="2",
+                    clip_name="qwen3-vl.safetensors",
+                    clip_name2="none",
+                )

@@ -29,6 +29,7 @@ from .factories import (
     override_class_with_distorch_safetensor_v2_clip,
     override_class_with_distorch_safetensor_v2_clip_no_device,
 )
+from .pipeline import UNETLoaderPipelineMultiGPU
 
 
 class DeviceSelectorMultiGPU:
@@ -578,6 +579,7 @@ class UNetLoaderLP:
 def build_core_node_mappings(global_mappings):
     """Build unified MultiGPU mappings and deprecated DisTorch2 aliases for core loaders."""
     mappings = {
+        "UNETLoaderPipelineMultiGPU": UNETLoaderPipelineMultiGPU,
         "CheckpointLoaderAdvancedMultiGPU": CheckpointLoaderAdvancedMultiGPU,
         "CheckpointLoaderAdvancedDisTorch2MultiGPU": CheckpointLoaderAdvancedDisTorch2MultiGPU,
         "MultiGPUDevicePlan": MultiGPUDevicePlan,

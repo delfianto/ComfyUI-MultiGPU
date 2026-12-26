@@ -85,8 +85,9 @@ ComfyUI-MultiGPU/
 │   │   ├── factories.py            # V3 _normalize_provider, unified MultiGPU & legacy DisTorch factories
 │   │   ├── execution.py            # Sync/async _ScopedAwaitable task-isolated execution adapter
 │   │   ├── checkpoints.py          # Native comfy.sd advanced multi-device checkpoint loaders
-│   │   ├── core_nodes.py           # 54 core/specialty/utility mappings (MultiGPUDevicePlan, DistributeModelDisTorch2)
-│   │   └── catalog.py              # NODE_DISPLAY_NAME_MAPPINGS & SEARCH_ALIASES for all 122 nodes
+│   │   ├── pipeline.py             # Sectioned all-in-one UNETLoaderPipelineMultiGPU (UNet/GGUF + 1-4 CLIP + VAE)
+│   │   ├── core_nodes.py           # 55 core/specialty/utility mappings (MultiGPUDevicePlan, DistributeModelDisTorch2)
+│   │   └── catalog.py              # NODE_DISPLAY_NAME_MAPPINGS & SEARCH_ALIASES for all 123 nodes
 │   └── providers/
 │       ├── __init__.py             # Optional pack table & startup summary logger
 │       ├── registry.py             # Normalized custom_nodes directory matcher
@@ -118,9 +119,9 @@ ComfyUI-MultiGPU/
 
 ## ComfyUI 0.50 coverage and verified models
 
-### Core, `comfy_extras`, and ecosystem registration (91 live nodes: 46 active + 45 deprecated / 122 total: 78 active + 44 legacy)
+### Core, `comfy_extras`, and ecosystem registration (92 live nodes: 47 active + 45 deprecated / 123 total: 79 active + 44 legacy)
 
-In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, and `ausboss-nodes` installed), **91 MultiGPU nodes** register cleanly in `/object_info` (**46 active visible nodes** across `multigpu/{core,specialty,utilities,ecosystem/*}` plus **44 deprecated legacy aliases** under `multigpu/legacy` and upstream-deprecated `DiffusersLoaderMultiGPU`), alongside 31 dormant optional-pack nodes (`WanVideoWrapper`, `Florence2`, `MMAudio`, `PuLID`, `LTXVideo`, `NF4`, `XLabs`).
+In the active workspace deployment (`ComfyUI 0.50.0` with `ComfyUI-GGUF`, `ComfyUI-Kandinsky-ImageSR2`, `ComfyUI-llama-cpp_vllm`, `ComfyUI-Impact-Pack`, `ComfyUI-Impact-Subpack`, `ComfyUI-VAE-Utils`, `ComfyUI-KJNodes`, and `ausboss-nodes` installed), **92 MultiGPU nodes** register cleanly in `/object_info` (**47 active visible nodes** across `multigpu/{core,specialty,utilities,ecosystem/*}` plus **44 deprecated legacy aliases** under `multigpu/legacy` and upstream-deprecated `DiffusersLoaderMultiGPU`), alongside 31 dormant optional-pack nodes (`WanVideoWrapper`, `Florence2`, `MMAudio`, `PuLID`, `LTXVideo`, `NF4`, `XLabs`).
 
 ### Verification summary on RTX 4080 (`--cpu-donor --aimdo`)
 
