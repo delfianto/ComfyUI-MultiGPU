@@ -17,13 +17,38 @@ SOURCE = ROOT / "src"
 
 
 def load_module(name):
-    if "mgpu_regression" not in sys.modules:
-        package: Any = ModuleType("mgpu_regression")
-        package.__path__ = [str(SOURCE)]
-        sys.modules["mgpu_regression"] = package
-    spec = importlib.util.spec_from_file_location(f"mgpu_regression.{name}", SOURCE / f"{name}.py")
+    root_pkg: Any = sys.modules.get("mgpu_regression")
+    if root_pkg is None:
+        root_pkg = ModuleType("mgpu_regression")
+        root_pkg.__path__ = [str(SOURCE)]
+        sys.modules["mgpu_regression"] = root_pkg
+    elif not hasattr(root_pkg, "__path__"):
+        root_pkg.__path__ = [str(SOURCE)]
+    if name == "__init__":
+        for sub in ("runtime", "distorch", "loaders", "providers"):
+            existing = sys.modules.get(f"mgpu_regression.{sub}")
+            if existing is not None and getattr(existing, "__file__", None) is None:
+                del sys.modules[f"mgpu_regression.{sub}"]
+    else:
+        for sub in ("runtime", "distorch", "loaders", "providers"):
+            sub_name = f"mgpu_regression.{sub}"
+            if sub_name not in sys.modules:
+                sub_pkg: Any = ModuleType(sub_name)
+                sub_pkg.__path__ = [str(SOURCE / sub)]
+                sys.modules[sub_name] = sub_pkg
+    parts = name.split(".")
+    rel_path = SOURCE.joinpath(*parts[:-1], f"{parts[-1]}.py")
+    full_name = "mgpu_regression" if name == "__init__" else f"mgpu_regression.{name}"
+    spec = importlib.util.spec_from_file_location(
+        full_name,
+        rel_path,
+        submodule_search_locations=[str(SOURCE)] if name == "__init__" else None,
+    )
     assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
+    module: Any = importlib.util.module_from_spec(spec)
+    if name == "__init__":
+        module.__path__ = [str(SOURCE)]
+    sys.modules[full_name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -51,7 +76,7 @@ class EntryPointTests(unittest.TestCase):
 
 class PeerTests(unittest.TestCase):
     def setUp(self):
-        self.module = load_module("p2p_registry")
+        self.module = load_module("runtime.p2p")
         self.registry = self.module.MultiGPUP2PRegistry()
 
     def test_same_device_needs_no_probe(self):
@@ -127,7 +152,7 @@ class PeerTests(unittest.TestCase):
 
 class MemoryTests(unittest.TestCase):
     def test_audio_layers_need_runtime_cast_support_and_lazy_bias_is_not_read(self):
-        module = load_module("memory_utils")
+        module = load_module("distorch.memory_math")
         self.assertFalse(module.supports_donor(torch.nn.Conv1d(2, 4, 3)))
 
         class AudioLayer(torch.nn.Module):
@@ -140,13 +165,13 @@ class MemoryTests(unittest.TestCase):
         self.assertTrue(module.supports_donor(AudioLayer()))
 
     def test_weight_norm_storage(self):
-        module = load_module("memory_utils")
+        module = load_module("distorch.memory_math")
         model = torch.nn.utils.parametrizations.weight_norm(torch.nn.Linear(3, 2))
         expected = (6 + 2 + 2) * 4  # direction, magnitude, bias
         self.assertEqual(module.model_parameter_bytes(model), expected)
 
     def test_tied_parameters_are_counted_once(self):
-        module = load_module("memory_utils")
+        module = load_module("distorch.memory_math")
         model = torch.nn.Module()
         model.left = torch.nn.Linear(3, 2, bias=False)
         model.right = torch.nn.Linear(3, 2, bias=False)
@@ -154,7 +179,7 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(module.model_parameter_bytes(model), 6 * 4)
 
     def test_quantized_storage_uses_physical_bytes(self):
-        module = load_module("memory_utils")
+        module = load_module("distorch.memory_math")
         model = Mock(spec=torch.nn.Module)
         model.parameters.return_value = [
             SimpleNamespace(nbytes=8, numel=lambda: 8, element_size=lambda: 2)
@@ -200,7 +225,7 @@ class ClipTests(unittest.TestCase):
         setattr(comfy.sd, "VAE", VAE)
         self.clip_type = Clip
         with patch.dict(sys.modules, {"comfy": comfy, "comfy.sd": comfy.sd}):
-            self.module = load_module("clip_runtime_device_guard")
+            self.module = load_module("runtime.routing")
 
     @contextmanager
     def guard(self, device, reason):
@@ -271,14 +296,14 @@ class ClipTests(unittest.TestCase):
 
 class CompatibilityTests(unittest.TestCase):
     def test_auto_and_empty_allocations_leave_placement_to_core(self):
-        allocation = load_module("compatibility").fixed_allocation
+        allocation = load_module("distorch.compatibility").fixed_allocation
         self.assertEqual(allocation("cuda:0", 12, "cpu", " AUTO "), "")
         self.assertEqual(allocation("cuda:0", 0, "cpu", ""), "")
         self.assertEqual(allocation("cuda:0", 4, "cpu", ""), "#cuda:0;4;cpu")
         self.assertEqual(allocation("cuda:0", 0, "cpu", "cpu,*"), "cpu,*#cuda:0")
 
     def test_only_pristine_vision_encoders_reuse_loaded_weights(self):
-        convert = load_module("compatibility").static_patcher
+        convert = load_module("distorch.compatibility").static_patcher
         original = SimpleNamespace(
             model=object(),
             cached_patcher_init=None,
@@ -300,7 +325,7 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIs(convert(owner, original), original.get_non_dynamic_delegate.return_value)
 
     def test_static_output_uses_native_reload_and_preserves_other_outputs(self):
-        convert = load_module("compatibility").static_output
+        convert = load_module("distorch.compatibility").static_output
         delegate = SimpleNamespace(model=object())
         original = SimpleNamespace(
             model=object(), is_dynamic=lambda: True, get_non_dynamic_delegate=lambda: delegate
@@ -318,14 +343,18 @@ class LoaderTests(unittest.TestCase):
         folder = ModuleType("folder_paths")
         nodes: Any = ModuleType("nodes")
         nodes.NODE_CLASS_MAPPINGS = self.registry
-        device: Any = ModuleType("mgpu_regression.device_utils")
+        device: Any = ModuleType("mgpu_regression.runtime.devices")
         device.get_device_list = lambda: ["cpu", "cuda:0", "cuda:1"]
         with patch.dict(
             sys.modules,
-            {"folder_paths": folder, "nodes": nodes, "mgpu_regression.device_utils": device},
+            {
+                "folder_paths": folder,
+                "nodes": nodes,
+                "mgpu_regression.runtime.devices": device,
+            },
         ):
-            self.nodes = load_module("nodes")
-            self.wrappers = load_module("wrappers")
+            self.nodes = load_module("providers.optional_packs")
+            self.wrappers = load_module("loaders.factories")
 
     def test_standard_clip_loaders_restore_selection_after_failure(self):
         state = SimpleNamespace(device="cuda:0")

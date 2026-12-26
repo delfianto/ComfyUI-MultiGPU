@@ -16,25 +16,13 @@ def get_device_list():
     Enumerate ALL physically available devices that can store torch tensors.
     This includes all device types supported by ComfyUI core.
     Results are cached after first call since devices don't change during runtime.
-
-    Returns a comprehensive list of all available devices across all types:
-    - CPU (always available)
-    - CUDA devices (NVIDIA GPUs + AMD w/ ROCm GPUs)
-    - XPU devices (Intel GPUs)
-    - NPU devices (Ascend NPUs from Huawei)
-    - MLU devices (Cambricon MLUs)
-    - MPS device (Apple Metal)
-    - DirectML devices (Windows DirectML)
-    - CoreX/IXUCA devices
     """
     global _DEVICE_LIST_CACHE
 
     if _DEVICE_LIST_CACHE is not None:
         return _DEVICE_LIST_CACHE
 
-    devs = []
-
-    devs.append("cpu")
+    devs = ["cpu"]
 
     if hasattr(torch, "cuda") and hasattr(torch.cuda, "is_available") and torch.cuda.is_available():
         device_count = torch.cuda.device_count()
@@ -104,14 +92,12 @@ def get_device_list():
         pass
 
     _DEVICE_LIST_CACHE = devs
-
     logger.debug(f"[MultiGPU_Device_Utils] Device list initialized: {devs}")
-
     return devs
 
 
 def is_accelerator_available():
-    """Check if any GPU or accelerator device is available including CUDA, XPU, NPU, MLU, MPS, DirectML, or CoreX."""
+    """Check if any GPU or accelerator device is available."""
     if hasattr(torch, "cuda") and torch.cuda.is_available():
         return True
 
@@ -159,8 +145,7 @@ def is_accelerator_available():
 
 def is_device_compatible(device_string):
     """Check if a device string represents a valid available device."""
-    available_devices = get_device_list()
-    return device_string in available_devices
+    return device_string in get_device_list()
 
 
 def get_device_type(device_string):
@@ -186,7 +171,7 @@ def soft_empty_cache_multigpu():
 
 def comfyui_memory_load(tag):
     """Return a pipe-delimited snapshot of system and device usage in GiB."""
-    from .model_management_mgpu import _capture_memory_snapshot
+    from .diagnostics import _capture_memory_snapshot
 
     segments = [f"tag={tag}"]
     for device, (used, total) in _capture_memory_snapshot().items():

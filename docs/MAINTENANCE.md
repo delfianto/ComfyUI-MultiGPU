@@ -71,7 +71,7 @@ ComfyUI owns the scheduling loop for every loader, including fixed splits.
 The API audit checks that model loading, eviction, stream lookup, device
 selectors, sampling, dynamic traversal and codec methods retain their original
 identities after registration and after exercising fixed placement.
-All 79 unit tests and the CPU audit passed against the installed 0.50.0 build.
+All 81 unit tests and the CPU audit passed against the installed 0.50.0 build.
 The CPU audit exercises stacked LoRAs, mode switches, forced merging and restoration of the base weights.
 The donor audit also checks native patch placement, repeated loads, changing budgets and adapter removal on a split model.
 The quality workflow checks both the latest stable release and the upstream
@@ -116,6 +116,7 @@ every MultiGPU socket.
 | Checkpoints | Advanced nodes use `comfy.sd.load_checkpoint_guess_config` for conversion, dtype, tokenizer metadata, model detection and reload factories. Simple, image-only and unCLIP loaders expose standard and DisTorch2 wrappers. |
 | Audio and video | `LTXAVTextEncoderLoader`, `LTXVAudioVAELoader` and `AudioEncoderLoader` expose standard and DisTorch2 wrappers via V3 `io.ComfyNode` normalization. Required `device` widgets are replaced in place without duplicate optional keys, and wrapper `.load_device` attributes stay synchronized with the retargeted patcher. |
 | Specialty models | `ModelPatchLoader`, `LatentUpscaleModelLoader`, `OpticalFlowLoader`, `LoadDA3Model`, `LoadMoGeModel`, `LoadBackgroundRemovalModel` and `SAM3DBody_Loader` expose standard and DisTorch2 wrappers; pure-`torch.nn` `UpscaleModelLoader` and `FrameInterpolationModelLoader` expose standard placement wrappers. Pristine dynamic patchers without a reload factory reuse unloaded weights safely, and direct-call patchers (`LoadDA3Model`, `OpticalFlowLoader`, `SAM3DBody_Loader`, `LatentUpscaleModelLoader`) translate `get_torch_device()` caller tensors to and from `load_device` while preserving recurrent state and CPU metadata. On the RTX 4080, `UpscaleModelLoaderMultiGPU` (`remacri.safetensors`, GPU/CPU max difference 0.002408), `ModelPatchLoaderDisTorch2MultiGPU` (`supir-v0f-fp16.safetensors`, dynamic and 1.0 GiB CPU split) and synthetic RAFT optical flow and RIFE frame interpolation checks passed. Real-weight inference for uninstalled specialty checkpoints (DA3, MoGe, BiRefNet, SAM3D Body, LTXAV, standalone audio encoders) remains untested locally. |
+| Optional large-model providers | Optional integrations live under `src/providers/`: `ComfyUI-GGUF`, `ComfyUI-WanVideoWrapper`, `ComfyUI-Kandinsky-ImageSR2` (`KandinskyImageSR2LoaderMultiGPU` and `DisTorch2MultiGPU`, lazy V3 proxy with direct-model routing; passed 2x upscaling parity on `kandinsky-imagesr-2.0-int8-convrot.safetensors` + `ae.safetensors` with `max_diff=0.000000` between DynamicVRAM and a 1.0 GiB CPU donor split), `ComfyUI-llama-cpp_vllm` (`llama_cpp_model_loaderMultiGPU`, adding `device`, `split_mode`, `tensor_split` and `n_cpu_moe` placement preserved across lazy reloads) and legacy third-party loaders (`Florence2`, `LTXVideo`, `MMAudio`, `PuLID`, `NF4`, `x-flux`). `ComfyUI-SeedVR2_VideoUpscaler` already exposes native `device`, `offload_device` and `blocks_to_swap` controls and needs no wrapper. |
 | Adapters and legacy nodes | Core LoRA nodes consume existing patchers. The legacy config-file CheckpointLoader, GLIGEN, hypernetwork, PhotoMaker and style loaders remain outside the advanced loader. |
 
 On the isolated RTX 4080, DreamShaper v8 and SDXL Base 1.0 matched native
@@ -129,8 +130,9 @@ clone path only for fresh, unpatched, unloaded outputs.
 
 Use `--checkpoint PATH` for a complete SD 1.x or SDXL checkpoint,
 `--vision PATH` for CLIP Vision H, `--upscale-model PATH` for Spandrel
-upscalers, `--model-patch PATH` for model patches, and repeatable
-`--clip-probe TYPE:PATH` / `--unet-probe PATH` flags with
+upscalers, `--model-patch PATH` for model patches,
+`--kandinsky-sr2 PATH --kandinsky-vae PATH` for Kandinsky ImageSR 2.0, and
+repeatable `--clip-probe TYPE:PATH` / `--unet-probe PATH` flags with
 `--cpu-donor --aimdo` in the API audit.
 
 ### Loader wrappers and memory management audit
@@ -289,8 +291,30 @@ WanVideo/LTX feature requests are outside this crash-fix tracker;
 
 ## Source layout
 
-Runtime Python modules live in `src/`. The entry point `src/__init__.py` registers nodes. Tests remain in `tests/`, CI utilities in
-`ci/`, and type contracts in `typings/`.
+Runtime Python modules are organized into four focused subpackages under `src/`,
+with `src/__init__.py` serving as the public facade and registration entry
+point:
+
+- `src/runtime/`: logging, task-local device `ContextVar`s, CUDA/runtime device
+  guards, AIMDO readiness (`context.py`), device enumeration (`devices.py`),
+  CUDA P2P probing (`p2p.py`), returned-model and direct-model routing
+  (`routing.py`), deep dynamic graph traversal (`dynamic_traversal.py`), and
+  memory diagnostics (`diagnostics.py`).
+- `src/distorch/`: DisTorch2 safetensor planner and patcher hooks
+  (`safetensors.py`), cross-device donor reservation and partial eviction
+  (`donor_memory.py`), LoRA application policies (`lora_policy.py`), parameter
+  storage accounting (`memory_math.py`), and pristine dynamic-patcher static
+  conversion (`compatibility.py`).
+- `src/loaders/`: consolidated V1/V3 loader wrapper factories (`factories.py`),
+  sync/async task-isolated execution adapter (`execution.py`), advanced
+  checkpoint placement (`checkpoints.py`), and core/`comfy_extras` node
+  mappings (`core_nodes.py`).
+- `src/providers/`: optional third-party custom-node integrations, isolated one
+  module per ecosystem (`registry.py`, `gguf.py`, `wanvideo.py`,
+  `kandinsky_sr2.py`, `llama_cpp.py`, `optional_packs.py`).
+
+Tests remain in `tests/`, CI utilities in `ci/`, and type contracts in
+`typings/`.
 
 The root `__init__.py` exposes node mappings and forwards historical helper
 attributes to `src`. `WEB_DIRECTORY` points to `docs/web/`, with node help in

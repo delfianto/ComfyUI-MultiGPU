@@ -83,6 +83,16 @@ def main():
         help="Modern quantized/safetensor diffusion model for dynamic and donor layer parity",
     )
     parser.add_argument(
+        "--kandinsky-sr2",
+        type=Path,
+        help="Kandinsky-ImageSR-2.0 checkpoint for optional provider dynamic and CPU donor check",
+    )
+    parser.add_argument(
+        "--kandinsky-vae",
+        type=Path,
+        help="FLUX.1 16-channel VAE (ae.safetensors) paired with --kandinsky-sr2",
+    )
+    parser.add_argument(
         "--stress-cycles",
         type=int,
         default=0,
@@ -97,6 +107,8 @@ def main():
         )
     if args.h3_loras and not args.h3_unet:
         parser.error("--h3-loras requires --h3-unet")
+    if bool(args.kandinsky_sr2) != bool(args.kandinsky_vae):
+        parser.error("--kandinsky-sr2 and --kandinsky-vae must be provided together")
     if args.aimdo and not args.cpu_donor:
         parser.error("--aimdo requires --cpu-donor")
     has_model_checks = bool(
@@ -108,6 +120,7 @@ def main():
         or args.model_patch
         or args.clip_probe
         or args.unet_probe
+        or args.kandinsky_sr2
     )
     if has_model_checks and not args.aimdo:
         parser.error("Model checks require --aimdo and --cpu-donor")
@@ -138,13 +151,12 @@ def main():
     import comfy.sample
     import comfy.sd
     import folder_paths
+    import nodes
     import server
     import torch
     from app.assets.manager import NoAssets
     from comfy.cli_args import args as core_args
     from comfy.supported_models_base import BASE
-
-    import nodes
 
     if not donor:
         assert mm.cpu_state == mm.CPUState.CPU, "Stable API audit must use CPU mode"
@@ -207,6 +219,10 @@ def main():
     scheduler = mm.load_models_gpu
     with tempfile.TemporaryDirectory(prefix="mgpu-api-") as directory:
         Path(directory, "ComfyUI-MultiGPU").symlink_to(Path(__file__).resolve().parents[1])
+        if args.kandinsky_sr2:
+            ksr_pack = Path("/data/custom_nodes/ComfyUI-Kandinsky-ImageSR2")
+            if ksr_pack.is_dir():
+                Path(directory, "ComfyUI-Kandinsky-ImageSR2").symlink_to(ksr_pack)
         folder_paths.add_model_folder_path("custom_nodes", directory)
 
         async def initialize():
@@ -423,6 +439,8 @@ def main():
                 check_clip_family(clip_spec, nodes, folder_paths, mm)
             for unet_path in args.unet_probe:
                 check_modern_unet(unet_path, nodes, folder_paths, mm)
+            if args.kandinsky_sr2:
+                check_kandinsky_sr2(args.kandinsky_sr2, args.kandinsky_vae, nodes, folder_paths, mm)
             if args.h3_audio:
                 check_audio(args.h3_audio, nodes, folder_paths, mm, mp)
             if args.h3_unet:
@@ -1048,6 +1066,68 @@ def check_modern_unet(path: Path, nodes, folder_paths, mm):
                 print(
                     f"Modern UNET {path.name} dynamic and 1.0 GiB CPU donor parity passed "
                     f"(compute_bytes={model.loaded_size()})"
+                )
+        finally:
+            mm.unload_all_models()
+            mm.reset_cast_buffers()
+            gc.collect()
+            mm.soft_empty_cache()
+
+
+def check_kandinsky_sr2(sr_path: Path, vae_path: Path, nodes, folder_paths, mm):
+    """Verify KandinskyImageSR2LoaderDisTorch2MultiGPU dynamic and CPU donor upscaling."""
+    import gc
+
+    import torch
+
+    sr_name = register_weight(sr_path, "diffusion_models", folder_paths)
+    vae_name = register_weight(vae_path, "vae", folder_paths)
+    registry = nodes.NODE_CLASS_MAPPINGS
+    loader = registry["KandinskyImageSR2LoaderDisTorch2MultiGPU"]()
+    vae_loader = registry["VAELoaderMultiGPU"]()
+    upscaler = registry["KandinskyImageSR2Upscale"]
+    torch.manual_seed(17)
+    image = torch.rand(1, 64, 64, 3)
+    reference = None
+    for budget, expert in ((0.0, "auto"), (1.0, "")):
+        try:
+            (vae,) = vae_loader.override(vae_name=vae_name, device="cuda:0")
+            (model,) = loader.override(
+                model_name=sr_name,
+                compute_dtype="auto",
+                fast_gelu_fusion=False,
+                exact_mode=False,
+                compute_device="cuda:0",
+                virtual_vram_gb=budget,
+                donor_device="cpu",
+                expert_mode_allocations=expert,
+                eject_models=False,
+            )
+            assert model.is_dynamic() == (budget == 0.0)
+            (upscaled,) = upscaler.EXECUTE_NORMALIZED(
+                image=image,
+                model=model,
+                vae=vae,
+                upscale_factor="2",
+                creativity=4,
+                overlap=0.25,
+                tile_batch_size=1,
+                one_step_t_override="auto",
+                vae_decode_mode="fast_pixel_blend",
+            ).args
+            out = upscaled.detach().cpu().float()
+            assert out.shape == (1, 128, 128, 3) and torch.isfinite(out).all()
+            if budget > 0.0:
+                devices = {p.device.type for p in model.model.parameters()}
+                assert devices == {"cuda", "cpu"}, devices
+            if reference is None:
+                reference = out
+            else:
+                max_diff = (reference - out).abs().max().item()
+                assert max_diff < 1e-2, f"Kandinsky-ImageSR2 donor diff too high: {max_diff}"
+                print(
+                    f"KandinskyImageSR2LoaderDisTorch2MultiGPU dynamic vs 1.0 GiB donor passed "
+                    f"({sr_path.name}, max_diff={max_diff:.6f})"
                 )
         finally:
             mm.unload_all_models()

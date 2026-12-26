@@ -85,18 +85,18 @@ class SpecialtyLoaderTests(unittest.TestCase):
         self.package.multigpu_runtime_device_guard = runtime_guard
         self.package._aimdo_device_ready = lambda device: str(device) == "cuda:0"
 
-        devices: Any = ModuleType("mgpu_regression.device_utils")
+        devices: Any = ModuleType("mgpu_regression.runtime.devices")
         devices.get_device_list = lambda: ["cpu", "cuda:0", "cuda:1"]
         devices.is_accelerator_available = lambda: True
         devices.soft_empty_cache_multigpu = lambda *_a, **_kw: None
 
-        distorch: Any = ModuleType("mgpu_regression.distorch_2")
+        distorch: Any = ModuleType("mgpu_regression.distorch.safetensors")
         self.registration = Mock()
         distorch.register_patched_safetensor_modelpatcher = self.registration
         distorch.analyze_safetensor_loading = Mock()
         distorch.calculate_safetensor_vvram_allocation = Mock()
 
-        distributed_memory: Any = ModuleType("mgpu_regression.distributed_memory")
+        distributed_memory: Any = ModuleType("mgpu_regression.distorch.donor_memory")
         self.scope_calls: list[Any] = []
 
         @contextmanager
@@ -106,7 +106,7 @@ class SpecialtyLoaderTests(unittest.TestCase):
 
         distributed_memory.allocation_scope = allocation_scope
 
-        deep_guard: Any = ModuleType("mgpu_regression.clip_dynamic_load_list_guard")
+        deep_guard: Any = ModuleType("mgpu_regression.runtime.dynamic_traversal")
         deep_guard.bind_deep_graph = Mock()
 
         patcher_ext: Any = ModuleType("comfy.patcher_extension")
@@ -125,10 +125,10 @@ class SpecialtyLoaderTests(unittest.TestCase):
             sys.modules,
             {
                 "mgpu_regression": self.package,
-                "mgpu_regression.device_utils": devices,
-                "mgpu_regression.distorch_2": distorch,
-                "mgpu_regression.distributed_memory": distributed_memory,
-                "mgpu_regression.clip_dynamic_load_list_guard": deep_guard,
+                "mgpu_regression.runtime.devices": devices,
+                "mgpu_regression.distorch.safetensors": distorch,
+                "mgpu_regression.distorch.donor_memory": distributed_memory,
+                "mgpu_regression.runtime.dynamic_traversal": deep_guard,
                 "comfy": comfy,
                 "comfy.model_patcher": comfy.model_patcher,
                 "comfy.model_management": comfy.model_management,
@@ -137,9 +137,9 @@ class SpecialtyLoaderTests(unittest.TestCase):
         )
         self.modules.start()
         self.addCleanup(self.modules.stop)
-        self.compatibility: Any = load_module("compatibility")
-        self.guard_module: Any = load_module("clip_runtime_device_guard")
-        self.wrappers: Any = load_module("wrappers")
+        self.compatibility: Any = load_module("distorch.compatibility")
+        self.guard_module: Any = load_module("runtime.routing")
+        self.wrappers: Any = load_module("loaders.factories")
 
     def test_v3_sync_and_async_providers_expose_v1_schemas_and_unpack_node_output(self):
         calls: list[tuple[str, bool]] = []
@@ -388,7 +388,7 @@ class SpecialtyLoaderTests(unittest.TestCase):
         self.guard_module._guard_codec(
             codec,
             self.package.multigpu_runtime_device_guard,
-            sys.modules["mgpu_regression.distributed_memory"].allocation_scope,
+            sys.modules["mgpu_regression.distorch.donor_memory"].allocation_scope,
         )
         codec.encode_audio("wav", 16000)
         codec.resample_latent("lat")
@@ -588,23 +588,41 @@ class SpecialtyLoaderTests(unittest.TestCase):
         comfy_sd = ModuleType("comfy.sd")
         comfy_pkg: Any = sys.modules["comfy"]
         comfy_mm: Any = sys.modules["comfy.model_management"]
+        comfy_mp: Any = sys.modules["comfy.model_patcher"]
+        comfy_mp.QuantizedTensor = type("QuantizedTensor", (), {})
+        comfy_mp.get_key_weight = Mock()
+        comfy_mp.low_vram_patch_estimate_vram = Mock()
+        comfy_float = ModuleType("comfy.float")
+        comfy_utils = ModuleType("comfy.utils")
         comfy_pkg.memory_management = memory_mgmt
         comfy_pkg.sd = comfy_sd
+        comfy_pkg.float = comfy_float
+        comfy_pkg.utils = comfy_utils
         comfy_mm.text_encoder_device = lambda: torch.device("cpu")
         comfy_mm.unet_offload_device = lambda: torch.device("cpu")
         comfy_mm.soft_empty_cache = lambda *_a, **_kw: None
-        with patch.dict(
-            sys.modules,
-            {
-                "nodes": nodes_mod,
-                "folder_paths": folder,
-                "server": ModuleType("server"),
-                "comfy.memory_management": memory_mgmt,
-                "comfy.sd": comfy_sd,
-            },
-        ):
-            with patch.object(nullcontext, "__enter__", return_value=None):
-                entry = load_module("__init__")
+        saved_mgpu = {
+            k: sys.modules.pop(k) for k in list(sys.modules) if k.startswith("mgpu_regression")
+        }
+        try:
+            with patch.dict(
+                sys.modules,
+                {
+                    "nodes": nodes_mod,
+                    "folder_paths": folder,
+                    "server": ModuleType("server"),
+                    "comfy.memory_management": memory_mgmt,
+                    "comfy.sd": comfy_sd,
+                    "comfy.float": comfy_float,
+                    "comfy.utils": comfy_utils,
+                },
+            ):
+                with patch.object(nullcontext, "__enter__", return_value=None):
+                    entry = load_module("__init__")
+        finally:
+            for k in [k for k in list(sys.modules) if k.startswith("mgpu_regression")]:
+                sys.modules.pop(k, None)
+            sys.modules.update(saved_mgpu)
 
         registered = entry.NODE_CLASS_MAPPINGS
         for name in p4_paired:

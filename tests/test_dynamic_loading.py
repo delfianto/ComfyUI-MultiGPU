@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import torch
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/clip_dynamic_load_list_guard.py"
+SOURCE = Path(__file__).resolve().parents[1] / "src/runtime/dynamic_traversal.py"
 
 
 class DynamicLoadingTests(unittest.TestCase):

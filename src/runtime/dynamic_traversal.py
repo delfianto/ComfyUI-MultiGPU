@@ -1,3 +1,5 @@
+"""Non-recursive _load_list guard for deep DynamicVRAM module hierarchies."""
+
 import logging
 from typing import Any
 

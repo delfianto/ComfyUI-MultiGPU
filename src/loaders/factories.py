@@ -1,17 +1,14 @@
-"""
-ComfyUI-MultiGPU Wrapper Functions
-All node override/wrapper generation functions consolidated in one location
-"""
+"""Consolidated V1/V3 node override and MultiGPU/DisTorch2 wrapper factories."""
 
 import hashlib
 import inspect
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
-from .compatibility import fixed_allocation, static_output
-from .device_utils import get_device_list
-from .loader_execution import adapt_loader_execution
-from .lora_policy import lora_mode_input, resolve_mode
+from ..distorch.compatibility import fixed_allocation, static_output
+from ..distorch.lora_policy import lora_mode_input, resolve_mode
+from ..runtime.devices import get_device_list
+from .execution import adapt_loader_execution
 
 
 def _unpack_v3_output(result):
@@ -109,11 +106,11 @@ def _device_inputs(cls, name="device"):
 def _device_scope(*, encoder=False):
     """Bind provider selectors once, then restore the caller on every exit."""
     if encoder:
-        from . import get_current_text_encoder_device as current
-        from . import set_current_text_encoder_device as select
+        from .. import get_current_text_encoder_device as current
+        from .. import set_current_text_encoder_device as select
     else:
-        from . import get_current_device as current
-        from . import set_current_device as select
+        from .. import get_current_device as current
+        from .. import set_current_device as select
 
     @contextmanager
     def selected(device):
@@ -129,7 +126,7 @@ def _device_scope(*, encoder=False):
 
 
 def _register_split(outputs, allocation, *, legacy=False, **settings):
-    from .distorch_2 import register_patched_safetensor_modelpatcher
+    from ..distorch.safetensors import register_patched_safetensor_modelpatcher
 
     if allocation:
         patcher = outputs[0]
@@ -221,7 +218,6 @@ def _create_distorch_safetensor_v2_override(
             lora_mode="merged",
             **kwargs,
         ):
-
             device = kwargs.pop(device_param_name, None)
             with selected(device) as target:
                 if default_device_kwarg:
@@ -259,7 +255,6 @@ def override_class_with_distorch_safetensor_v2_clip_no_device(cls):
 def _legacy_split(cls, *, encoder=False):
     """Keep the original widgets and expert allocation syntax for saved graphs."""
     cls = _normalize_provider(cls)
-
     selected = _device_scope(encoder=encoder)
 
     class LegacySplit(cls):
@@ -315,7 +310,6 @@ override_class_with_distorch = override_class_with_distorch_gguf
 def override_class_with_distorch_gguf_v2(cls):
     """Keep GGUF provider patchers and the original four placement widgets."""
     cls = _normalize_provider(cls)
-
     selected = _device_scope()
 
     class NodeOverrideDisTorchGGUFv2(cls):
@@ -350,7 +344,7 @@ def override_class_with_distorch_gguf_v2(cls):
 
 
 def _standard_loader(cls, *, encoder=False, default_device_kwarg=False, direct_model=False):
-    from . import cuda_device_guard
+    from .. import cuda_device_guard
 
     cls = _normalize_provider(cls)
     selected = _device_scope(encoder=encoder)
@@ -367,7 +361,6 @@ def _standard_loader(cls, *, encoder=False, default_device_kwarg=False, direct_m
             with selected(device) as target:
                 if default_device_kwarg:
                     kwargs["device"] = "default"
-                # The execution adapter already guards explicit CUDA targets.
                 guard = (
                     cuda_device_guard(target, reason=cls.FUNCTION)
                     if device is None and not encoder
@@ -396,7 +389,7 @@ def override_class_clip_no_device(cls):
 
 def override_class_offload(cls, *, text_encoder=False):
     """Also select the text encoder for providers loading both components."""
-    from . import (
+    from .. import (
         cuda_device_guard,
         get_current_unet_offload_device,
         set_current_unet_offload_device,

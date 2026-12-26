@@ -25,13 +25,13 @@ class CheckpointAPITests(unittest.TestCase):
         sd = SimpleNamespace(load_checkpoint_guess_config=self.core)
         modules = {
             "mgpu_regression": package,
-            "mgpu_regression.device_utils": SimpleNamespace(
+            "mgpu_regression.runtime.devices": SimpleNamespace(
                 get_device_list=lambda: ["cpu", "cuda:0"]
             ),
-            "mgpu_regression.distorch_2": SimpleNamespace(
+            "mgpu_regression.distorch.safetensors": SimpleNamespace(
                 register_patched_safetensor_modelpatcher=self.register
             ),
-            "mgpu_regression.clip_runtime_device_guard": SimpleNamespace(route_output=self.route),
+            "mgpu_regression.runtime.routing": SimpleNamespace(route_output=self.route),
             "folder_paths": SimpleNamespace(
                 get_folder_paths=lambda key: ["embeddings"],
                 get_full_path_or_raise=lambda key, name: name,
@@ -40,7 +40,7 @@ class CheckpointAPITests(unittest.TestCase):
             "comfy.sd": sd,
         }
         self.enterContext(patch.dict(sys.modules, modules))
-        self.loader = load_module("checkpoint_multigpu")
+        self.loader = load_module("loaders.checkpoints")
         self.devices = dict(unet_device="cuda:0", clip_device="cuda:0", vae_device="cuda:0")
 
     def load(self, **config):

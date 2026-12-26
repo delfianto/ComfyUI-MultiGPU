@@ -16,7 +16,7 @@ class _LoaderState(NamedTuple):
 
 
 def _snapshot() -> _LoaderState:
-    from . import (
+    from .. import (
         get_current_device,
         get_current_text_encoder_device,
         get_current_unet_offload_device,
@@ -31,7 +31,7 @@ def _snapshot() -> _LoaderState:
 
 
 def _restore(state: _LoaderState):
-    from . import (
+    from .. import (
         set_current_device,
         set_current_text_encoder_device,
         set_current_unet_offload_device,
@@ -45,11 +45,7 @@ def _restore(state: _LoaderState):
 
 
 class _ScopedAwaitable:
-    """Save task-local loader state while returning ambient state to the executor.
-
-    CUDA's current device is thread state, so a
-    ContextVar alone cannot isolate it when a provider yields to another node.
-    """
+    """Save task-local loader state while returning ambient state to the executor."""
 
     def __init__(self, coroutine):
         self.coroutine = coroutine
@@ -91,11 +87,9 @@ class _ScopedAwaitable:
 
 def adapt_loader_execution(provider, scoped_loader, *, direct_model=False) -> Callable[..., Any]:
     """Keep synchronous providers synchronous; await async providers before output handling."""
-
-    from . import cuda_device_guard
+    from .. import cuda_device_guard
 
     def routed(self, args, kwargs):
-
         target = kwargs.get("compute_device") or kwargs.get("device")
         if target is None or not str(target).startswith("cuda:"):
             out = yield from scoped_loader(self, *args, **kwargs)
@@ -106,7 +100,7 @@ def adapt_loader_execution(provider, scoped_loader, *, direct_model=False) -> Ca
             for index, value in enumerate(out):
                 patcher = getattr(value, "patcher", value)
                 if callable(getattr(patcher, "add_callback_with_key", None)):
-                    from .clip_runtime_device_guard import route_output
+                    from ..runtime.routing import route_output
 
                     routed_options = {"direct_model": True} if direct_model and index == 0 else {}
                     routed_value = route_output(

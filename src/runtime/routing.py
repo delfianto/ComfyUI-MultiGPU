@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from .compatibility import is_pristine_patcher, static_patcher
+from ..distorch.compatibility import is_pristine_patcher, static_patcher
 
 _CODEC_METHODS = (
     "encode_from_tokens_scheduled",
@@ -153,8 +153,8 @@ def _guard_direct_model(patcher):
     def call(self, *args, **kwargs):
         import comfy.model_management as mm
 
-        from . import multigpu_runtime_device_guard
-        from .distributed_memory import allocation_scope
+        from .. import multigpu_runtime_device_guard
+        from ..distorch.donor_memory import allocation_scope
 
         active_ref = getattr(self, "_mgpu_active_patcher", None)
         active: Any = active_ref() if callable(active_ref) else None
@@ -184,8 +184,8 @@ def _guard_direct_model(patcher):
 
 
 def _sample_on_device(executor, *args, **kwargs):
-    from . import multigpu_runtime_device_guard
-    from .distributed_memory import allocation_scope
+    from .. import multigpu_runtime_device_guard
+    from ..distorch.donor_memory import allocation_scope
 
     patcher = executor.class_obj.model_patcher
     device = patcher.load_device
@@ -196,8 +196,8 @@ def _sample_on_device(executor, *args, **kwargs):
 def route_output(value, target=None, offload=None, *, direct_model=False):
     from comfy.patcher_extension import WrappersMP
 
-    from . import _aimdo_device_ready, multigpu_runtime_device_guard
-    from .clip_dynamic_load_list_guard import bind_deep_graph
+    from .. import _aimdo_device_ready, multigpu_runtime_device_guard
+    from .dynamic_traversal import bind_deep_graph
 
     original = patcher = getattr(value, "patcher", value)
     pristine = is_pristine_patcher(value, original)
@@ -258,7 +258,7 @@ def route_output(value, target=None, offload=None, *, direct_model=False):
                     WrappersMP.OUTER_SAMPLE, "multigpu.device", _sample_on_device
                 )
         elif any(hasattr(value, name) for name in _CODEC_METHODS):
-            from .distributed_memory import allocation_scope
+            from ..distorch.donor_memory import allocation_scope
 
             _guard_codec(value, multigpu_runtime_device_guard, allocation_scope)
     return value

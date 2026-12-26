@@ -4,19 +4,17 @@ import comfy.sd
 import folder_paths
 import torch
 
-from .clip_runtime_device_guard import route_output
-from .compatibility import fixed_allocation, static_output
-from .device_utils import get_device_list
-from .distorch_2 import register_patched_safetensor_modelpatcher
-from .lora_policy import lora_mode_input, resolve_mode
+from ..distorch.compatibility import fixed_allocation, static_output
+from ..distorch.lora_policy import lora_mode_input, resolve_mode
+from ..distorch.safetensors import register_patched_safetensor_modelpatcher
+from ..runtime.devices import get_device_list
+from ..runtime.routing import route_output
 
 
 def _place(value, target, allocation, config, *, encoder=False):
     if value is None or getattr(value, "patcher", value) is None:
         return value
     if allocation:
-        # Core's diffusion-only fallback can return a dynamic patcher even
-        # when the checkpoint loader was asked for a static model.
         value = static_output((value,))[0]
     value = route_output(value, target)
     if allocation:
@@ -33,7 +31,7 @@ def _place(value, target, allocation, config, *, encoder=False):
 
 def load_checkpoint_with_placement(ckpt_path, device_config, distorch_config=None):
     """Keep native detection, conversion, metadata, precision and reload factories."""
-    from . import cuda_device_guard
+    from .. import cuda_device_guard
 
     config = dict(distorch_config or {})
     config["lora_mode"] = resolve_mode(config.get("lora_mode", "merged"))
@@ -58,8 +56,6 @@ def load_checkpoint_with_placement(ckpt_path, device_config, distorch_config=Non
                 disable_dynamic=static,
             )
 
-    # Core shares load_device between model and VAE and disable_dynamic
-    # between model and CLIP. CPU encoders are already static in core.
     same_clip = bool(model_split) == bool(clip_split) or clip.type == "cpu"
     same_vae = unet == vae
     model, encoder, decoder, _ = load(
@@ -84,7 +80,6 @@ def load_checkpoint_with_placement(ckpt_path, device_config, distorch_config=Non
 class CheckpointLoaderAdvancedMultiGPU:
     @classmethod
     def INPUT_TYPES(node_cls):
-
         devices = get_device_list()
         default_device = devices[1] if len(devices) > 1 else devices[0]
 
@@ -103,21 +98,18 @@ class CheckpointLoaderAdvancedMultiGPU:
     TITLE = "Checkpoint Loader Advanced (MultiGPU)"
 
     def load_checkpoint(self, ckpt_name, unet_device, clip_device, vae_device):
-
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         device_config = {
             "unet_device": unet_device,
             "clip_device": clip_device,
             "vae_device": vae_device,
         }
-
         return load_checkpoint_with_placement(ckpt_path, device_config)
 
 
 class CheckpointLoaderAdvancedDisTorch2MultiGPU:
     @classmethod
     def INPUT_TYPES(node_cls):
-
         devices = get_device_list()
         compute_device = devices[1] if len(devices) > 1 else devices[0]
 
@@ -168,7 +160,6 @@ class CheckpointLoaderAdvancedDisTorch2MultiGPU:
         eject_models=True,
         lora_mode="merged",
     ):
-
         ckpt_path = folder_paths.get_full_path_or_raise("checkpoints", ckpt_name)
         device_config = {
             "unet_device": unet_compute_device,

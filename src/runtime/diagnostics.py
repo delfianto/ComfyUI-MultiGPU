@@ -1,7 +1,4 @@
-"""
-Model Management Extensions for MultiGPU
-Extends ComfyUI's model management with multi-device capabilities and lifecycle tracking.
-"""
+"""Model management diagnostics and explicit cache reset helpers."""
 
 import logging
 from collections import deque
@@ -15,23 +12,18 @@ import torch
 
 logger: Any = logging.getLogger("MultiGPU")
 
-
 # Bound the whole history, including callers that generate unique identifiers.
 _MEMORY_HISTORY = deque(maxlen=256)
 
 
 def _capture_memory_snapshot():
-    """Capture memory snapshot for CPU and all devices"""
-    # Import here to avoid circular dependency
-    from .device_utils import get_device_list
+    """Capture memory snapshot for CPU and all devices."""
+    from .devices import get_device_list
 
     snapshot = {}
-
-    # CPU
     vm = psutil.virtual_memory()
     snapshot["cpu"] = (vm.used, vm.total)
 
-    # GPU devices
     devices = [d for d in get_device_list() if d != "cpu"]
     for dev_str in devices:
         device = torch.device(dev_str)
@@ -67,17 +59,13 @@ def multigpu_memory_log(identifier, tag):
     _log_snapshot(*sample)
 
 
-# ==========================================================================================
-# Memory Management and Cleanup
-# ==========================================================================================
-
 CPU_MEMORY_THRESHOLD_PERCENT = 85.0
 CPU_RESET_HYSTERESIS_PERCENT = 5.0
 _last_cpu_usage_at_reset = 0.0
 
 
 def trigger_executor_cache_reset(reason="policy", force=False):
-    """Trigger PromptExecutor.reset() by setting 'free_memory' flag"""
+    """Trigger PromptExecutor.reset() by setting 'free_memory' flag."""
     global _last_cpu_usage_at_reset
 
     prompt_server = server.PromptServer.instance
@@ -106,7 +94,7 @@ def trigger_executor_cache_reset(reason="policy", force=False):
 
 
 def check_cpu_memory_threshold(threshold_percent=CPU_MEMORY_THRESHOLD_PERCENT):
-    """Check CPU memory and trigger reset if threshold exceeded"""
+    """Check CPU memory and trigger reset if threshold exceeded."""
     if server.PromptServer.instance is None:
         return
 

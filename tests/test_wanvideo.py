@@ -585,7 +585,7 @@ class WanVideoAdapterTests(unittest.TestCase):
                 self.cuda_index = previous
 
         package.cuda_device_guard = guard
-        devices: Any = ModuleType("mgpu_regression.device_utils")
+        devices: Any = ModuleType("mgpu_regression.runtime.devices")
         devices.get_device_list = lambda: ["cpu", "cuda:0", "cuda:1"]
 
         self.wan_modules, self.registry = _build_fake_wan_package(self.mm)
@@ -598,14 +598,14 @@ class WanVideoAdapterTests(unittest.TestCase):
                 "comfy": comfy,
                 "comfy.model_management": self.mm,
                 "mgpu_regression": package,
-                "mgpu_regression.device_utils": devices,
+                "mgpu_regression.runtime.devices": devices,
                 "nodes": nodes,
                 **self.wan_modules,
             },
         )
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
-        self.wan = load_module("wanvideo")
+        self.wan = load_module("providers.wanvideo")
         self.adapters = {
             "LoadWanVideoT5TextEncoderMultiGPU": self.wan.LoadWanVideoT5TextEncoder,
             "WanVideoTextEncodeMultiGPU": self.wan.WanVideoTextEncode,

@@ -10,7 +10,7 @@ from test_regressions import load_module
 
 class CoreLoadingContractTests(unittest.TestCase):
     def setUp(self):
-        self.memory = load_module("distributed_memory")
+        self.memory = load_module("distorch.donor_memory")
         self.active = SimpleNamespace(currently_used=True)
         self.mm = SimpleNamespace(
             free_memory=Mock(return_value=[]),

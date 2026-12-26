@@ -66,7 +66,6 @@ def offload_compute_layers(patcher, device_to, memory_to_free):
     before = resident_storage_bytes(model).get(compute, 0)
     if memory_to_free >= before:
         return 0
-    # Avoid breaking tied parameters or moving hooks, CLIP heads or LoRA backups.
     shared = set()
     seen = set()
     for _, parameter in model.named_parameters(remove_duplicate=False):
@@ -102,8 +101,6 @@ def offload_compute_layers(patcher, device_to, memory_to_free):
         layer.comfy_cast_weights = True
         moved += size
 
-    # Packed scales, tied storage and earlier partial evictions can make a
-    # plan's nominal block sizes differ from actual GPU residency.
     after = resident_storage_bytes(model).get(compute, 0)
     model.model_loaded_weight_memory = after
     return max(0, before - after)
@@ -137,8 +134,6 @@ def preserve_distributed_eviction(core_free_memory, model_management):
                 continue
             if resident_storage_bytes(inner).get(target, 0) == 0:
                 continue
-            # Core's per-device index omits weights held on donor GPUs. A full
-            # detach is necessary: partial unload accounts only for load_device.
             if loaded.model_unload():
                 model_management.current_loaded_models.remove(loaded)
                 unloaded.append(loaded)
@@ -157,8 +152,6 @@ def guard_quantized_empty_like(core_handler, pause_malloc_graph):
         device = kwargs.get("device")
         target = torch.device(device) if device is not None else source
         if source.type == target.type == "cuda" and source != target:
-            # Kitchen clones scale/rotation metadata on the source GPU before
-            # moving it to the target. The recorder belongs to the target GPU.
             with pause_malloc_graph():
                 return core_handler(weight, args, kwargs)
         return core_handler(weight, args, kwargs)
@@ -167,8 +160,6 @@ def guard_quantized_empty_like(core_handler, pause_malloc_graph):
 
 
 def reserve_devices(patcher, plan, mm):
-    # The scheduler has budgeted the compute device. Only donor GPUs and
-    # explicit ejection need extra work. Protect active siblings in this batch.
     compute = torch.device(patcher.load_device)
     eject = patcher._distorch_v2_meta.get("eject_models", False)
     if not eject and not any(
@@ -194,7 +185,7 @@ def allocation_scope(patcher):
     """Limit the packed empty_like workaround to explicit GPU donor executions."""
     from contextlib import nullcontext
 
-    from .distorch_2 import placement_plan
+    from .safetensors import placement_plan
 
     plan = placement_plan(patcher) if getattr(patcher, "_distorch_v2_meta", None) else None
     if not plan or not any(
@@ -208,6 +199,7 @@ def allocation_scope(patcher):
 
     class DonorAllocations(TorchDispatchMode):
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            _ = types
             if func is torch.ops.aten.empty_like.default and args and hasattr(args[0], "_qdata"):
                 guarded = guard_quantized_empty_like(
                     lambda _weight, a, kw: func(*a, **kw), pause_malloc_graph

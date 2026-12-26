@@ -1,7 +1,4 @@
-"""
-DisTorch Safetensor Memory Management Module
-Contains all safetensor related code for distributed memory management
-"""
+"""DisTorch2 safetensor layer distribution and patcher hooks."""
 
 import logging
 import re
@@ -10,21 +7,21 @@ from functools import partial
 from typing import Any
 from weakref import proxy
 
-import torch
-
-logger: Any = logging.getLogger("MultiGPU")
 import comfy.float
 import comfy.model_management as mm
 import comfy.utils
+import torch
 
-from .device_utils import get_device_list
-from .distributed_memory import (
+from ..runtime.devices import get_device_list
+from .donor_memory import (
     fixed_partial_unload,
     reserve_devices,
     resident_storage_bytes,
 )
 from .lora_policy import attach_functions, layer_patches, resolve_mode
-from .memory_utils import model_parameter_bytes, supports_donor
+from .memory_math import model_parameter_bytes, supports_donor
+
+logger: Any = logging.getLogger("MultiGPU")
 
 
 def unpack_load_item(item):
@@ -34,8 +31,6 @@ def unpack_load_item(item):
 
 
 def _bind_placement(patcher):
-    # ComfyUI keeps weak references to patchers. A bound method stored on its
-    # own instance would keep the patcher alive until cyclic GC.
     ref = proxy(patcher)
     patcher.model_size = partial(compute_size, ref)
     patcher.partially_load = partial(fixed_partial_load, ref)
@@ -43,8 +38,6 @@ def _bind_placement(patcher):
 
 
 def _clone_placement(parent, clone):
-    # Core copies the callbacks before invoking ON_CLONE. Only copy policy,
-    # never cached layer objects, which can refer to the previous model.
     clone._distorch_v2_meta = parent._distorch_v2_meta.copy()
     _bind_placement(clone)
 
@@ -115,7 +108,6 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
     reserve_devices(self, device_assignments, mm)
 
     model_original_dtype = comfy.utils.weight_dtype(self.model.state_dict())
-    # Use standard ComfyUI load list - the device comparison fix ensures we don't crash
     loading = self._load_list()
     loading.sort(reverse=True)
     for item in loading:
@@ -153,7 +145,6 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
         donor = torch.device(block_target_device) != placement[1]
         patches = list(layer_patches(self, module_object, module_name, mode, donor=donor))
 
-        # Packed runtime weights never need a dequantize/merge/repack round trip.
         merge = any(key in self.patches and fn is None for _, key, fn in patches)
         module_object.to(device_to if merge else block_target_device)
         for name, key, runtime in patches:
@@ -183,7 +174,6 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
                 module_object.to(block_target_device)
             module_object.comfy_cast_weights = True
 
-        # Mark as patched and update memory counter
         module_object.comfy_patched_weights = True
         mem_counter += module_size
 
@@ -198,7 +188,6 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
     )
 
     self.model.device = device_to
-    # Core's counter covers load_device only. Donor storage is tracked separately.
     resident = resident_storage_bytes(self.model).get(torch.device(device_to), 0)
     self.model.model_loaded_weight_memory = resident
 
@@ -209,7 +198,7 @@ def fixed_partial_load(self, device_to, extra_memory=0, force_patch_weights=Fals
 
 
 def _extract_clip_head_blocks(raw_block_list, compute_device):
-    """Identify and pre-assign CLIP head blocks to compute device returning head_blocks, distributable_blocks, block_assignments, and head_memory."""
+    """Identify and pre-assign CLIP head blocks to compute device."""
     head_keywords = ["embed", "wte", "wpe", "token_embedding", "position_embedding"]
     head_blocks = []
     distributable_blocks = []
@@ -229,11 +218,8 @@ def _extract_clip_head_blocks(raw_block_list, compute_device):
 
 
 def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False):
-    """
-    Analyze and distribute safetensor model blocks across devices.
-    Supports CLIP head preservation when is_clip=True.
-    """
-    DEVICE_RATIOS_DISTORCH = {}
+    """Analyze and distribute safetensor model blocks across devices."""
+    device_ratios_distorch = {}
     device_table = {}
     distorch_alloc = ""
     virtual_vram_str = ""
@@ -247,7 +233,6 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
 
     if not distorch_alloc:
         distorch_alloc = calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str)
-
     elif any(c in distorch_alloc.lower() for c in ["g", "m", "k", "b"]):
         distorch_alloc = calculate_fraction_from_byte_expert_string(model_patcher, distorch_alloc)
     elif "%" in distorch_alloc:
@@ -273,7 +258,7 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
         fraction = float(fraction)
         total_mem_bytes = mm.get_total_memory(torch.device(dev_name))
         alloc_gb = (total_mem_bytes * fraction) / (1024**3)
-        DEVICE_RATIOS_DISTORCH[dev_name] = alloc_gb
+        device_ratios_distorch[dev_name] = alloc_gb
         device_table[dev_name] = {
             "fraction": fraction,
             "total_gb": total_mem_bytes / (1024**3),
@@ -289,20 +274,17 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
     logger.info(dash_line)
 
     sorted_devices = sorted(device_table.keys(), key=lambda d: (d == "cpu", d))
-
     total_allocated_model_bytes = sum(d["alloc_gb"] * (1024**3) for d in device_table.values())
 
     for dev in sorted_devices:
         total_dev_gb = device_table[dev]["total_gb"]
         alloc_fraction = device_table[dev]["fraction"]
         alloc_gb = device_table[dev]["alloc_gb"]
-
         dist_ratio_percent = (
             (alloc_gb * (1024**3) / total_allocated_model_bytes) * 100
             if total_allocated_model_bytes > 0
             else 0
         )
-
         logger.info(
             fmt_rosetta.format(
                 dev,
@@ -317,18 +299,14 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
 
     block_summary = {}
     memory_by_type = defaultdict(int)
-    total_memory = 0
-
     raw_block_list = model_patcher._load_list()
     total_memory = sum(unpack_load_item(x)[0] for x in raw_block_list)
-
-    MIN_BLOCK_THRESHOLD = total_memory * 0.0001
+    min_block_threshold = total_memory * 0.0001
     logger.debug(f"[MultiGPU DisTorch V2] Total model memory: {total_memory} bytes")
     logger.debug(
-        f"[MultiGPU DisTorch V2] Tiny block threshold (0.01%): {MIN_BLOCK_THRESHOLD} bytes"
+        f"[MultiGPU DisTorch V2] Tiny block threshold (0.01%): {min_block_threshold} bytes"
     )
 
-    # CLIP-specific: Extract head blocks and get pre-assignments
     head_memory = 0
     block_assignments = {}
     if is_clip:
@@ -341,17 +319,14 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
     else:
         distributable_raw = raw_block_list
 
-    # Build all_blocks list for summary (using full raw_block_list)
     all_blocks = []
     for item in raw_block_list:
         module_size, module_name, module_object, _params = unpack_load_item(item)
         block_type = type(module_object).__name__
-        # Populate summary dictionaries
         block_summary[block_type] = block_summary.get(block_type, 0) + 1
         memory_by_type[block_type] += module_size
         all_blocks.append((module_name, module_object, block_type, module_size))
 
-    # Use distributable blocks for actual allocation (for CLIP, this excludes heads)
     distributable_all_blocks = []
     for item in distributable_raw:
         module_size, module_name, module_object, _params = unpack_load_item(item)
@@ -362,7 +337,7 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
     block_list = []
     for block in distributable_all_blocks:
         name, module, _, size = block
-        if size >= MIN_BLOCK_THRESHOLD and supports_donor(module):
+        if size >= min_block_threshold and supports_donor(module):
             block_list.append(block)
         else:
             block_assignments[name] = compute_device
@@ -382,34 +357,28 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
 
     logger.info(dash_line)
 
-    # Distribute blocks sequentially from the tail of the model
-
-    device_assignments = {device: [] for device in DEVICE_RATIOS_DISTORCH}
-    # Create a memory quota for each donor device based on its calculated allocation.
+    device_assignments = {device: [] for device in device_ratios_distorch}
     donor_devices = list(sorted_devices)
     donor_quotas = {dev: device_table[dev]["alloc_gb"] * (1024**3) for dev in donor_devices}
 
-    # CLIP-specific: Adjust compute_device quota to account for locked head blocks
     if is_clip and compute_device in donor_quotas and head_memory > 0:
         donor_quotas[compute_device] = max(0, donor_quotas[compute_device] - head_memory)
         logger.debug(
             f"[MultiGPU DisTorch V2 CLIP] Adjusted {compute_device} quota by -{head_memory / (1024**2):.2f} MB for head preservation"
         )
 
-    # Iterate from the TAIL of the model, assigning blocks to donors until their quotas are filled.
-    for block_name, _module, block_type, block_memory in reversed(block_list):
+    for block_name, _module, _block_type, block_memory in reversed(block_list):
         assigned_to_donor = False
         for donor in donor_devices:
             if donor_quotas[donor] >= block_memory:
                 block_assignments[block_name] = donor
                 donor_quotas[donor] -= block_memory
                 assigned_to_donor = True
-                break  # Move to the next block
+                break
 
         if not assigned_to_donor:
             block_assignments[block_name] = compute_device
 
-    # Include small and compute-only blocks exactly once in each device total.
     for block in all_blocks:
         device_assignments[block_assignments[block[0]]].append(block)
 
@@ -432,56 +401,48 @@ def analyze_safetensor_loading(model_patcher, allocations_string, is_clip=False)
 
 
 def parse_memory_string(mem_str):
-    """Parses a memory string (e.g., '4.0g', '512M') and returns bytes."""
+    """Parse a memory string (e.g., '4.0g', '512M') and return bytes."""
     mem_str = mem_str.strip().lower()
     match = re.match(r"(\d+\.?\d*)\s*([gmkb]?)", mem_str)
     if not match:
         raise ValueError(f"Invalid memory string format: {mem_str}")
 
     val, unit = match.groups()
-    val = float(val)
+    num = float(val)
 
     if unit == "g":
-        return val * (1024**3)
-    elif unit == "m":
-        return val * (1024**2)
-    elif unit == "k":
-        return val * 1024
-    else:  # b or no unit
-        return val
+        return num * (1024**3)
+    if unit == "m":
+        return num * (1024**2)
+    if unit == "k":
+        return num * 1024
+    return num
 
 
 def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
-    """Convert byte allocation string (e.g. 'cuda:1,4gb;cpu,*') to fractional VRAM allocation string respecting device order and byte quotas."""
+    """Convert byte allocation string (e.g. 'cuda:1,4gb;cpu,*') to fractional VRAM allocation string."""
     raw_block_list = model_patcher._load_list()
     total_model_memory = sum(unpack_load_item(x)[0] for x in raw_block_list)
     remaining_model_bytes = total_model_memory
 
-    # Use a list of tuples to preserve the user-defined order
     parsed_allocations = []
-    wildcard_device = "cpu"  # Default wildcard device
+    wildcard_device = "cpu"
 
     for allocation in byte_str.split(";"):
         if "," not in allocation:
             continue
         dev_name, val_str = allocation.split(",", 1)
-        is_wildcard = "*" in val_str
-
-        if is_wildcard:
+        if "*" in val_str:
             wildcard_device = dev_name
-            # Don't add wildcard to the priority list yet
         else:
             byte_val = parse_memory_string(val_str)
             parsed_allocations.append({"device": dev_name, "bytes": byte_val})
 
     final_byte_allocations = defaultdict(int)
 
-    # Process devices with specific byte allocations first, in order
     for alloc in parsed_allocations:
         dev = alloc["device"]
         requested_bytes = alloc["bytes"]
-
-        # Determine the actual bytes to allocate to this device
         bytes_to_assign = min(requested_bytes, remaining_model_bytes)
 
         if bytes_to_assign > 0:
@@ -497,14 +458,12 @@ def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
             )
             break
 
-    # Assign any leftover model bytes to the wildcard device
     if remaining_model_bytes > 0:
         final_byte_allocations[wildcard_device] += remaining_model_bytes
         logger.info(
             f"[MultiGPU DisTorch V2] Assigning remaining {remaining_model_bytes / (1024**2):.2f}MB of model to wildcard device '{wildcard_device}'."
         )
 
-    # Convert the final byte allocations to VRAM fractions
     allocation_parts = []
     for dev, bytes_alloc in final_byte_allocations.items():
         total_device_vram = mm.get_total_memory(torch.device(dev))
@@ -512,13 +471,11 @@ def calculate_fraction_from_byte_expert_string(model_patcher, byte_str):
             fraction = bytes_alloc / total_device_vram
             allocation_parts.append(f"{dev},{fraction:.4f}")
 
-    allocations_string = ";".join(allocation_parts)
-
-    return allocations_string
+    return ";".join(allocation_parts)
 
 
 def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
-    """Convert ratio allocation string (e.g. 'cuda:0,25%;cpu,75%') describing model split to fractional VRAM allocation string."""
+    """Convert ratio allocation string (e.g. 'cuda:0,25%;cpu,75%') to fractional VRAM allocation string."""
     raw_block_list = model_patcher._load_list()
     total_model_memory = sum(unpack_load_item(x)[0] for x in raw_block_list)
 
@@ -527,7 +484,6 @@ def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
         if "," not in allocation:
             continue
         dev_name, val_str = allocation.split(",", 1)
-        # Assumes the value is a unitless ratio number, ignores '%' for simplicity.
         value = float(val_str.replace("%", "").strip())
         raw_ratios[dev_name] = value
 
@@ -536,16 +492,13 @@ def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
 
     for dev, ratio_val in raw_ratios.items():
         bytes_of_model_for_device = (ratio_val / total_ratio_parts) * total_model_memory
-
         total_vram_of_device = mm.get_total_memory(torch.device(dev))
-
         if total_vram_of_device > 0:
             required_fraction = bytes_of_model_for_device / total_vram_of_device
             allocation_parts.append(f"{dev},{required_fraction:.4f}")
 
     ratio_values = [str(v) for v in raw_ratios.values()]
     ratio_string = ":".join(ratio_values)
-
     normalized_pcts = [(v / total_ratio_parts) * 100 for v in raw_ratios.values()]
 
     put_parts = []
@@ -563,13 +516,11 @@ def calculate_fraction_from_ratio_expert_string(model_patcher, ratio_str):
         f"[MultiGPU DisTorch V2] Ratio(%) Mode - {ratio_str} -> {ratio_string} ratio, put {put_part}"
     )
 
-    allocations_string = ";".join(allocation_parts)
-
-    return allocations_string
+    return ";".join(allocation_parts)
 
 
 def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
-    """Calculate virtual VRAM allocation string for distributed safetensor loading"""
+    """Calculate virtual VRAM allocation string for distributed safetensor loading."""
     recipient_device, vram_amount, donors = virtual_vram_str.split(";")
     virtual_vram_gb = float(vram_amount)
 
@@ -583,7 +534,6 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
     logger.info(fmt_assign.format("Object", "Role", "Original(GB)", "Total(GB)", "Virt(GB)"))
     logger.info(dash_line)
 
-    # Calculate recipient VRAM
     recipient_vram = mm.get_total_memory(torch.device(recipient_device)) / (1024**3)
     recipient_virtual = recipient_vram + virtual_vram_gb
 
@@ -597,7 +547,6 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
         )
     )
 
-    # Handle donor devices
     ram_donors = list(donors.split(","))
     remaining_vram_needed = virtual_vram_gb
 
@@ -606,9 +555,7 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
 
     for donor in ram_donors:
         donor_vram = mm.get_total_memory(torch.device(donor)) / (1024**3)
-        max_donor_capacity = donor_vram
-
-        donation = min(remaining_vram_needed, max_donor_capacity)
+        donation = min(remaining_vram_needed, donor_vram)
         donor_virtual = donor_vram - donation
         remaining_vram_needed -= donation
         donor_allocations[donor] = donation
@@ -626,7 +573,6 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
 
     logger.info(dash_line)
 
-    # Calculate model size
     model = model_patcher.model if hasattr(model_patcher, "model") else model_patcher
     total_memory = model_parameter_bytes(model)
 
@@ -643,7 +589,6 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
         )
     )
 
-    # Warning if model too large
     if model_size_gb > (recipient_vram * 0.9):
         required_offload_gb = model_size_gb - (recipient_vram * 0.9)
         logger.warning(
@@ -655,7 +600,6 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
 
     new_on_recipient = max(0, model_size_gb - virtual_vram_gb)
 
-    # Build allocation string
     allocation_parts = []
     recipient_percent = new_on_recipient / recipient_vram
     allocation_parts.append(f"{recipient_device},{recipient_percent:.4f}")
@@ -665,5 +609,4 @@ def calculate_safetensor_vvram_allocation(model_patcher, virtual_vram_str):
         donor_percent = donor_allocations[donor] / donor_vram
         allocation_parts.append(f"{donor},{donor_percent:.4f}")
 
-    allocations_string = ";".join(allocation_parts)
-    return allocations_string
+    return ";".join(allocation_parts)

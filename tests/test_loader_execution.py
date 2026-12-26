@@ -41,9 +41,9 @@ class LoaderExecutionTests(unittest.TestCase):
                 self.cuda = previous
 
         self.package.cuda_device_guard = cuda_guard
-        devices: Any = ModuleType("mgpu_regression.device_utils")
+        devices: Any = ModuleType("mgpu_regression.runtime.devices")
         devices.get_device_list = lambda: ["cpu", "cuda:0", "cuda:1"]
-        distorch: Any = ModuleType("mgpu_regression.distorch_2")
+        distorch: Any = ModuleType("mgpu_regression.distorch.safetensors")
         self.registration = Mock()
         distorch.register_patched_safetensor_modelpatcher = self.registration
         self.core = object()
@@ -56,8 +56,8 @@ class LoaderExecutionTests(unittest.TestCase):
             sys.modules,
             {
                 "mgpu_regression": self.package,
-                "mgpu_regression.device_utils": devices,
-                "mgpu_regression.distorch_2": distorch,
+                "mgpu_regression.runtime.devices": devices,
+                "mgpu_regression.distorch.safetensors": distorch,
                 "comfy": comfy,
                 "comfy.model_patcher": self.patcher,
                 "comfy.model_management": comfy.model_management,
@@ -65,7 +65,7 @@ class LoaderExecutionTests(unittest.TestCase):
         )
         self.modules.start()
         self.addCleanup(self.modules.stop)
-        self.wrappers: Any = load_module("wrappers")
+        self.wrappers: Any = load_module("loaders.factories")
         self.wrappers.logger = SimpleNamespace(info=Mock(), mgpu_mm_log=Mock())
         self.factories = [
             ("override_class", "device", "device", False),
@@ -114,7 +114,7 @@ class LoaderExecutionTests(unittest.TestCase):
             NODE_CLASS_MAPPINGS={"WanVideoModelLoader": lambda: SimpleNamespace(loadmodel=fail)}
         )
         with patch.dict(sys.modules, {"nodes": nodes, "folder_paths": ModuleType("folder_paths")}):
-            wan = load_module("wanvideo")
+            wan = load_module("providers.wanvideo")
             with (
                 patch.object(wan, "_loader_module", return_value=provider),
                 patch.object(

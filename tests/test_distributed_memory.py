@@ -11,7 +11,7 @@ from test_regressions import load_module
 
 class DistributedMemoryTests(unittest.TestCase):
     def setUp(self):
-        self.module = load_module("distributed_memory")
+        self.module = load_module("distorch.donor_memory")
 
     def tensor(self, device, size, pointer):
         return SimpleNamespace(
@@ -87,8 +87,8 @@ class DistributedMemoryTests(unittest.TestCase):
             "psutil": Mock(),
         }
         with patch.dict(sys.modules, modules):
-            memory = load_module("model_management_mgpu")
-            devices = load_module("device_utils")
+            memory = load_module("runtime.diagnostics")
+            devices = load_module("runtime.devices")
             with (
                 patch.object(memory, "logger"),
                 patch.object(memory, "_capture_memory_snapshot", return_value={"cpu": (1, 2)}),
@@ -227,7 +227,7 @@ class QuantizedAllocationTests(unittest.TestCase):
     def test_only_cross_cuda_allocations_pause_allocation_recording(self):
         from contextlib import contextmanager
 
-        module = load_module("distributed_memory")
+        module = load_module("distorch.donor_memory")
         active = True
         pauses = []
 
@@ -265,7 +265,7 @@ class QuantizedAllocationTests(unittest.TestCase):
     def test_recording_resumes_after_allocation_failure(self):
         from contextlib import contextmanager
 
-        module = load_module("distributed_memory")
+        module = load_module("distorch.donor_memory")
         events = []
 
         @contextmanager

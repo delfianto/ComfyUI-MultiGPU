@@ -6,11 +6,10 @@ from contextlib import ExitStack, contextmanager
 from threading import RLock
 
 import comfy.model_management as mm
+import nodes
 import torch
 
-from nodes import NODE_CLASS_MAPPINGS
-
-from .device_utils import get_device_list
+from ..runtime.devices import get_device_list
 
 _DEVICE_LINK = ("MULTIGPUDEVICE",)
 _RELATED_MODULES = (
@@ -73,7 +72,7 @@ def _provider_modules(loader):
 @contextmanager
 def _placement(target, provider=None, swap=None, transformer=None):
     """Only provider APIs reading module globals or mm.get_torch_device need overrides."""
-    from . import cuda_device_guard, get_current_device, set_current_device
+    from .. import cuda_device_guard, get_current_device, set_current_device
 
     previous = get_current_device()
     ambient = mm.get_torch_device()
@@ -95,7 +94,6 @@ def _placement(target, provider=None, swap=None, transformer=None):
             setattr(obj, key, value)
 
         if provider is not None:
-            # Serialize even matching-device calls while another adapter may be switching.
             stack.enter_context(_provider_lock)
             offload = torch.device(swap) if swap is not None else None
             for module in _provider_modules(provider):
@@ -122,7 +120,6 @@ def _placement(target, provider=None, swap=None, transformer=None):
 
 
 def _unwrap(value):
-    # Older MultiGPU loaders wrapped the provider's entire one-element return tuple.
     return value[0] if isinstance(value, tuple) and len(value) == 1 else value
 
 
@@ -131,7 +128,7 @@ class _WanNode:
 
     @classmethod
     def provider(cls):
-        return NODE_CLASS_MAPPINGS[cls.__name__]
+        return nodes.NODE_CLASS_MAPPINGS[cls.__name__]
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -427,3 +424,28 @@ class Wav2VecModelLoader(_AuxLoader):
 
 class DownloadAndLoadWav2VecModel(Wav2VecModelLoader):
     pass
+
+
+def load_wanvideo_nodes():
+    return {
+        "LoadWanVideoT5TextEncoderMultiGPU": LoadWanVideoT5TextEncoder,
+        "WanVideoTextEncodeMultiGPU": WanVideoTextEncode,
+        "WanVideoTextEncodeCachedMultiGPU": WanVideoTextEncodeCached,
+        "WanVideoTextEncodeSingleMultiGPU": WanVideoTextEncodeSingle,
+        "WanVideoVAELoaderMultiGPU": WanVideoVAELoader,
+        "WanVideoTinyVAELoaderMultiGPU": WanVideoTinyVAELoader,
+        "WanVideoBlockSwapMultiGPU": WanVideoBlockSwap,
+        "WanVideoImageToVideoEncodeMultiGPU": WanVideoImageToVideoEncode,
+        "WanVideoDecodeMultiGPU": WanVideoDecode,
+        "WanVideoModelLoaderMultiGPU": WanVideoModelLoader,
+        "WanVideoSamplerMultiGPU": WanVideoSampler,
+        "WanVideoVACEEncodeMultiGPU": WanVideoVACEEncode,
+        "WanVideoEncodeMultiGPU": WanVideoEncode,
+        "LoadWanVideoClipTextEncoderMultiGPU": LoadWanVideoClipTextEncoder,
+        "WanVideoClipVisionEncodeMultiGPU": WanVideoClipVisionEncode,
+        "WanVideoControlnetLoaderMultiGPU": WanVideoControlnetLoader,
+        "FantasyTalkingModelLoaderMultiGPU": FantasyTalkingModelLoader,
+        "Wav2VecModelLoaderMultiGPU": Wav2VecModelLoader,
+        "WanVideoUni3C_ControlnetLoaderMultiGPU": WanVideoUni3C_ControlnetLoader,
+        "DownloadAndLoadWav2VecModelMultiGPU": DownloadAndLoadWav2VecModel,
+    }
