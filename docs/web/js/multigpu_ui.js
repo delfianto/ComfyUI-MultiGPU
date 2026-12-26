@@ -703,8 +703,6 @@ function refreshNodeDisclosure(node, app) {
         findWidget(node, "vae_offload_mode")
     ) {
         updateMultiRoleVisibility(node, app);
-    } else {
-        refitNodeHeight(node, app);
     }
 }
 
@@ -987,6 +985,9 @@ function attachTargetLoaderBehavior(node, app) {
 }
 
 function attachMultiGPUNodeUI(node, app) {
+    if (!isPlanSourceNode(node) && !classifyMultiGPUNode(node)) {
+        return;
+    }
     installSectionHeaders(node, app);
 
     const prevConfigure = node.onConfigure;
