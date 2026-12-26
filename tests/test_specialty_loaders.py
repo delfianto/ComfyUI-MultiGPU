@@ -652,6 +652,10 @@ class SpecialtyLoaderTests(unittest.TestCase):
                     "nodes": nodes_mod,
                     "folder_paths": folder,
                     "server": ModuleType("server"),
+                    "psutil": sys.modules.get(
+                        "psutil",
+                        SimpleNamespace(virtual_memory=lambda: SimpleNamespace(used=0, total=0)),
+                    ),
                     "comfy.memory_management": memory_mgmt,
                     "comfy.sd": comfy_sd,
                     "comfy.float": comfy_float,
